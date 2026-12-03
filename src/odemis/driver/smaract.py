@@ -33,7 +33,7 @@ import time
 import re
 
 from ctypes import *
-from typing import Optional, Dict, Set
+from typing import Any, Callable, Iterable
 from odemis import model
 from odemis import util
 from odemis.model import CancellableFuture, CancellableThreadPoolExecutor, isasync, VigilantAttribute, roattribute
@@ -57,16 +57,15 @@ MCS2_LINEAR_FACTOR = 1e12  # m -> pm
 MCS2_ROTARY_FACTOR = math.degrees(1) * 1e9  # rad -> ndeg
 
 
-def add_coord(pos1, pos2):
+def add_coord(pos1: dict[str, float], pos2: dict[str, float]) -> dict[str, float]:
     """
     Adds two coordinate dictionaries together and returns a new coordinate dictionary.
 
     All of the keys (axis names) in pos2 must be present in pos1
 
-    pos1: dict (axis name str) -> (float)
-    pos2: dict (axis name str) -> (float)
-    Returns ret
-        dict (axis name str) -> (float)
+    :param pos1: axis name -> position
+    :param pos2: axis name -> position to add
+    :returns: axis name -> sum of the positions
     """
     ret = pos1.copy()
     for an, v in pos2.items():
@@ -90,7 +89,11 @@ class Smarpod_Pose(Structure):
         ("rotationZ", c_double),
         ]
 
-    def __add__(self, o):
+    def __add__(self, o: "Smarpod_Pose") -> "Smarpod_Pose":
+        """
+        :param o: the pose to add
+        :returns: a new pose, sum of this pose and o
+        """
         pose = Smarpod_Pose()
         pose.positionX = self.positionX + o.positionX
         pose.positionY = self.positionY + o.positionY
@@ -100,7 +103,11 @@ class Smarpod_Pose(Structure):
         pose.rotationZ = self.rotationZ + o.rotationZ
         return pose
 
-    def __sub__(self, o):
+    def __sub__(self, o: "Smarpod_Pose") -> "Smarpod_Pose":
+        """
+        :param o: the pose to subtract
+        :returns: a new pose, difference of this pose and o
+        """
         pose = Smarpod_Pose()
         pose.positionX = self.positionX - o.positionX
         pose.positionY = self.positionY - o.positionY
@@ -110,15 +117,18 @@ class Smarpod_Pose(Structure):
         pose.rotationZ = self.rotationZ - o.rotationZ
         return pose
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: a human-readable representation of the pose
+        """
         return "SmarPod_Pose. x: %f, y: %f, z: %f, rx: %f, ry: %f, rz: %f" % \
             (self.positionX, self.positionY, self.positionZ,
              self.rotationX, self.rotationY, self.rotationZ)
 
-    def asdict(self):
+    def asdict(self) -> dict[str, float]:
         """
         Convert the pose to a coordinate dictionary
-        returns (dict str -> float): Coordinates as axis name -> value.
+        :returns: Coordinates as axis name -> value.
           Distance is in meters, and rotation are in radians.
         """
         # Note: internally, the system uses meters for positions and degrees for rotation
@@ -132,12 +142,12 @@ class Smarpod_Pose(Structure):
         }
         return pos
 
-    def update(self, pos):
+    def update(self, pos: dict[str, float]) -> None:
         """
         Changes the values of some of the axes.
-        pos (dict str -> float): Coordinates as axis name -> value. Not all axes have
+        :param pos: Coordinates as axis name -> value. Not all axes have
           to be defined. Distance is in meters, and rotation are in radians.
-        raises ValueError if an unsupported axis name is input
+        :raises ValueError: if an unsupported axis name is input
         """
         # Note: internally, the system uses meters for positions and degrees for rotation
         for an, v in pos.items():
@@ -265,7 +275,11 @@ class SmarPodDLL(CDLL):
         556: "COULD_NOT_CALIBRATE_ERROR",
     }
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Load the SmarPod library.
+        :raises NotImplementedError: if running on Windows
+        """
         if os.name == "nt":
             raise NotImplementedError("Windows not yet supported")
             # WinDLL.__init__(self, "libsmarpod.dll")  # TODO check it works
@@ -274,7 +288,13 @@ class SmarPodDLL(CDLL):
             # Global so that its sub-libraries can access it
             CDLL.__init__(self, "libsmarpod.so.1", RTLD_GLOBAL)
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Callable:
+        """
+        Get a function of the library, with automatic error checking.
+        :param name: name of the function in the library
+        :returns: the library function
+        :raises AttributeError: if the function doesn't exist in the library
+        """
         try:
             func = super(SmarPodDLL, self).__getitem__(name)
         except Exception:
@@ -284,11 +304,16 @@ class SmarPodDLL(CDLL):
         return func
 
     @staticmethod
-    def sp_errcheck(result, func, args):
+    def sp_errcheck(result: int, func: Callable, args: tuple) -> int:
         """
         Analyse the return value of a call and raise an exception in case of
         error.
         Follows the ctypes.errcheck callback convention
+        :param result: the value returned by the function
+        :param func: the function called
+        :param args: the arguments passed to the function
+        :returns: the result, if no error
+        :raises SmarPodError: if the result is an error code
         """
         if result != SmarPodDLL.OK:
             raise SmarPodError(result)
@@ -301,30 +326,39 @@ class SmarPodError(Exception):
     SmarPod Exception
     """
 
-    def __init__(self, errno, *args, **kwargs):
+    def __init__(self, errno: int, *args: Any, **kwargs: Any) -> None:
+        """
+        :param errno: the error code returned by the SmarPod library
+        """
         # Needed for pickling, cf https://bugs.python.org/issue1692335 (fixed in Python 3.3)
         super(SmarPodError, self).__init__(errno, *args, **kwargs)
         self.errno = errno
         self.strerror = "Error %d. %s" % (errno, SmarPodDLL.err_code.get(errno, ""))
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: the error description
+        """
         return self.strerror
 
 
 class SmarPod(model.Actuator):
+    """
+    A driver for a SmarAct SmarPod Actuator.
+    """
 
     def __init__(self, name: str, role: str, locator: str, hwmodel: int=10001,
-                 axes: dict=None, ref_on_init: bool=False,
+                 axes: dict[str, dict[str, Any]] | None=None, ref_on_init: bool=False,
                  speed: float=1e-3, accel: float=1e-3,
-                 hold_time=float("inf"), **kwargs):
+                 hold_time: float=float("inf"), **kwargs: Any) -> None:
         """
         A driver for a SmarAct SmarPod Actuator.
         This driver uses the SmarPod DLL provided by SmarAct which connects via
         USB or TCP/IP using a locator string.
 
-        name:
-        role:
-        locator: Use "fake" for a simulator.
+        :param name: name of the component
+        :param role: role of the component
+        :param locator: Use "fake" for a simulator.
             For a real device, MCS2 controllers with USB interface can be addressed with the
             following locator syntax:
                 usb:sn:<serialnumber>
@@ -334,21 +368,24 @@ class SmarPod(model.Actuator):
             If the controller has a TCP/IP connection, use one of:
                 network:<ipv4>
                 network:sn:<serialnumber>
-        hwmodel: the hardware model code (typically between 10000 and 10100)
-        axes (dict str (axis name) -> dict (axis parameters)):
+        :param hwmodel: the hardware model code (typically between 10000 and 10100)
+        :param axes: axis name -> axis parameters.
             Axes can be x, y, z, rx, ry, rz
             axis parameters: {
-                name: (str), name of the axis as seen by the user in Odemis (default to the axis name)
-                range: [float, float], default is -1 -> 1
-                unit: (str) default will be set to 'm'
+                name: name of the axis as seen by the user in Odemis (default to the axis name)
+                range: min, max, default is -1 -> 1
+                unit: default will be set to 'm' (or 'rad' for rotation axes)
             }
-        ref_on_init: determines if the controller should automatically reference
+        :param ref_on_init: determines if the controller should automatically reference
             on initialization
-        speed: the maximum speed (in m/s) of a point on the stage
-        accel: the maximum acceleration (in m/s²) of a point on the stage
-        hold_time (float>=0): the hold time, in seconds, for the actuator after the target position is reached.
+        :param speed: the maximum speed (in m/s) of a point on the stage
+        :param accel: the maximum acceleration (in m/s²) of a point on the stage
+        :param hold_time: the hold time, in seconds (>= 0), for the actuator after the target position is reached.
             Default is infinite (float('inf') in Python, .inf in YAML). Can be also set to 0 to disable hold.
-        inverted: (list of str) name of the axes (user names) that should be inverted
+        :param kwargs: passed to the Actuator, such as "inverted": name of the axes (user names)
+            that should be inverted
+        :raises ValueError: if the axes or hold_time are invalid
+        :raises HwError: if the device cannot be found
         """
         if not axes:
             raise ValueError("Needs at least 1 axis.")
@@ -363,7 +400,7 @@ class SmarPod(model.Actuator):
             self.core = SmarPodDLL()
 
         # axis name (as seen by user) -> axis name (as used by hardware)
-        self._axis_u2hw: Dict[str, str] = {}
+        self._axis_u2hw: dict[str, str] = {}
         axes_def = {}  # axis name -> Axis object
 
         for axis_hw, param in axes.items():
@@ -456,35 +493,36 @@ class SmarPod(model.Actuator):
         self._update_position_timer = RepeatingTimer(1.0, self._updatePositionInBackground)
         self._update_position_timer.start()
 
-    def _to_user_axes(self, pos: dict) -> dict:
+    def _to_user_axes(self, pos: dict[str, float]) -> dict[str, float]:
         """
         Convert the axis names of a position from hardware to user names.
         It also invert the axes which are marked as "inverted".
-        :param pos: dict (str -> value), the position as expected by the hardware.
+        :param pos: axis name -> value, the position as expected by the hardware.
         Not all existing axes have to be provided.
-        :return: the position with the names of the axes as the hardware/SmarPod DLL
-        expects them
-        :raise:
-        KeyError: if an axis doesn't exist in the hardware
+        :returns: the position with the names of the axes as seen by the user
+        :raises KeyError: if an axis doesn't exist in the hardware
         """
         pos_user = {self._axis_hw2u[u]: p for u, p in pos.items()}
         return self._applyInversion(pos_user)
 
-    def _to_hw_axes(self, pos: dict) -> dict:
+    def _to_hw_axes(self, pos: dict[str, float]) -> dict[str, float]:
         """
         Convert the axis names of a position from user to hardware names.
         It also invert the axes which are marked as "inverted".
-        :param pos: dict (str -> value), the position, as seen by the user.
+        :param pos: axis name -> value, the position, as seen by the user.
         Not all existing axes have to be provided.
-        :return: the position with the names of the axes as the hardware/SmarPod DLL
+        :returns: the position with the names of the axes as the hardware/SmarPod DLL
         expects them
-        KeyError: if an axis doesn't exist in the user-defined axes
+        :raises KeyError: if an axis doesn't exist in the user-defined axes
         """
         pos = self._applyInversion(pos)  # Invert, using the user names
         pos_hw = {self._axis_u2hw[u]: p for u, p in pos.items()}
         return pos_hw
 
-    def terminate(self):
+    def terminate(self) -> None:
+        """
+        Stop the device and close the connection.
+        """
         self._update_position_timer.cancel()
 
         if self._executor:
@@ -496,7 +534,13 @@ class SmarPod(model.Actuator):
         # should be safe to close the device multiple times if terminate is called more than once.
         super(SmarPod, self).terminate()
 
-    def updateMetadata(self, md):
+    def updateMetadata(self, md: dict[str, Any]) -> None:
+        """
+        Update the metadata. If MD_PIVOT_POS is present, the pivot point of the
+        device is updated accordingly.
+        :param md: metadata key -> value
+        :raises ValueError: if the MD_PIVOT_POS metadata is invalid
+        """
         if model.MD_PIVOT_POS in md:
             pivot = md[model.MD_PIVOT_POS]
             if not isinstance(pivot, dict):
@@ -510,10 +554,10 @@ class SmarPod(model.Actuator):
 
         super().updateMetadata(md)
 
-    def GetDLLVersion(self):
+    def GetDLLVersion(self) -> tuple[int, int, int]:
         """
         Request the software version of the DLL file
-        return (int, int, int): major, minor, update version numbers
+        :returns: major, minor, update version numbers
         """
         major = c_uint()
         minor = c_uint()
@@ -521,19 +565,19 @@ class SmarPod(model.Actuator):
         self.core.Smarpod_GetDLLVersion(byref(major), byref(minor), byref(update))
         return major.value, minor.value, update.value
 
-    def Set_ui(self, property: int, value: int):
+    def Set_ui(self, property: int, value: int) -> None:
         """
         Set a property of type unsigned integer
-        property (> 0): the ID of the property (typically, between 1000 and 1100)
-        value (> 0): the value to set
+        :param property: the ID of the property (> 0, typically, between 1000 and 1100)
+        :param value: the value to set (> 0)
         """
         self.core.Smarpod_Set_ui(self._id, c_uint(property), c_uint(value))
 
-    def Set_d(self, property: int, value: float):
+    def Set_d(self, property: int, value: float) -> None:
         """
         Set a property of type double float
-        property (> 0): the ID of the property (typically, between 1000 and 1100)
-        value: the value to set
+        :param property: the ID of the property (> 0, typically, between 1000 and 1100)
+        :param value: the value to set
         """
         self.core.Smarpod_Set_d(self._id, c_uint(property), c_double(value))
 
@@ -542,8 +586,8 @@ class SmarPod(model.Actuator):
     def Get_ui(self, property: int) -> int:
         """
         Reads a property of type unsigned integer
-        property (> 0): the ID of the property (typically, between 1000 and 1100)
-        return value (> 0): the value of the property
+        :param property: the ID of the property (> 0, typically, between 1000 and 1100)
+        :returns: the value of the property (> 0)
         """
         value = c_uint()
         self.core.Smarpod_Get_ui(self._id, c_uint(property), byref(value))
@@ -552,25 +596,26 @@ class SmarPod(model.Actuator):
     def Get_d(self, property: int) -> float:
         """
         Reads a property of type double float
-        property (> 0): the ID of the property (typically, between 1000 and 1100)
-        return value (> 0): the value of the property
+        :param property: the ID of the property (> 0, typically, between 1000 and 1100)
+        :returns: the value of the property
         """
         value = c_double()
         self.core.Smarpod_Get_d(self._id, c_uint(property), byref(value))
         return value.value
 
-    def IsReferenced(self):
+    def IsReferenced(self) -> bool:
         """
         Ask the controller if it is referenced
+        :returns: True if the device is referenced
         """
         referenced = c_int()
         self.core.Smarpod_IsReferenced(self._id, byref(referenced))
         return bool(referenced.value)
 
-    def GetMoveStatus(self):
+    def GetMoveStatus(self) -> int:
         """
         Gets the move status from the controller.
-        Returns:
+        :returns: the move status, one of:
             SmarPodDLL.MOVING is returned if moving
             SmarPodDLL.STOPPED when stopped
             SmarPodDLL.HOLDING when holding between moves
@@ -582,17 +627,17 @@ class SmarPod(model.Actuator):
         self.core.Smarpod_GetMoveStatus(self._id, byref(status))
         return status.value
 
-    def Move(self, pos, hold_time=0, block=False):
+    def Move(self, pos: dict[str, float], hold_time: float = 0, block: bool = False) -> None:
         """
         Move to pose command. It is possible and safe to call it if a previous
           movement has been called in non-blocking mode.
-        pos: (dict str -> float) axis name (hardware) -> position
+        :param pos: axis name (hardware) -> position
             This is converted to the pose C-struct which is sent to the SmarPod DLL
-        hold_time: (float >=0) specify in seconds how long to hold after the move.
+        :param hold_time: specify in seconds (>= 0) how long to hold after the move.
             If set to float(inf), will hold forever until a stop command is issued.
-        block: (bool) Set to True if the function should block until the move completes
-
-        Raises: SmarPodError if a problem occurs
+        :param block: Set to True if the function should block until the move completes
+        :raises ValueError: if hold_time is negative
+        :raises SmarPodError: if a problem occurs
         """
         # convert into a SmarpodPose
         newPose = self.GetPose()
@@ -624,23 +669,23 @@ class SmarPod(model.Actuator):
         """
         Get the current pose of the SmarPod
 
-        returns: current position
+        :returns: current position
         """
         pose = Smarpod_Pose()
         self.core.Smarpod_GetPose(self._id, byref(pose))
         return pose
 
-    def Stop(self):
+    def Stop(self) -> None:
         """
         Stop command sent to the SmarPod
         """
         logging.debug("Stopping...")
         self.core.Smarpod_Stop(self._id)
 
-    def SetSpeed(self, value: Optional[float]):
+    def SetSpeed(self, value: float | None) -> None:
         """
         Set the speed of the SmarPod motion
-        value: (float or None) the maximum velocity (m/s) of the fastest moving positioner,
+        :param value: the maximum velocity (m/s) of the fastest moving positioner,
           the other positioners move so that points on the stage move at constant
           speed.
           If None, disable speed control: all positioners go at the maximum speed
@@ -653,9 +698,10 @@ class SmarPod(model.Actuator):
             # the second argument (1) turns on speed control.
             self.core.Smarpod_SetSpeed(self._id, c_int(1), c_double(value))
 
-    def GetSpeed(self) -> Optional[float]:
+    def GetSpeed(self) -> float | None:
         """
-        Returns (float or None) the speed of the SmarPod motion.
+        Get the speed of the SmarPod motion.
+        :returns: the speed (m/s) of the SmarPod motion.
           If speed control is disabled, it returns None.
         """
         speed_control = c_int()
@@ -666,10 +712,10 @@ class SmarPod(model.Actuator):
         else:
             return None
 
-    def SetAcceleration(self, value: Optional[float]):
+    def SetAcceleration(self, value: float | None) -> None:
         """
         Set the acceleration of the SmarPod motion
-        value: (float or None) indicating acceleration for all axes.
+        :param value: the acceleration (m/s²) for all axes.
           If None, disable acceleration control: speed is kept constant
         """
         logging.debug("Setting acceleration to %f", value)
@@ -679,9 +725,10 @@ class SmarPod(model.Actuator):
             # Passing 1 enables acceleration control.
             self.core.Smarpod_SetAcceleration(self._id, c_int(1), c_double(value))
 
-    def GetAcceleration(self) -> Optional[float]:
+    def GetAcceleration(self) -> float | None:
         """
-        Returns (float or None) the acceleration of the SmarPod motion
+        Get the acceleration of the SmarPod motion.
+        :returns: the acceleration (m/s²) of the SmarPod motion.
           If acceleration control is disabled, it return None.
         """
         acceleration_control = c_int()
@@ -692,11 +739,11 @@ class SmarPod(model.Actuator):
         else:
             return None
 
-    def IsPoseReachable(self, pos):
+    def IsPoseReachable(self, pos: dict[str, float]) -> bool:
         """
         Ask the controller if a pose is reachable
-        pos: (dict of str -> float): a coordinate dictionary of axis name to value (in hardware referential)
-        returns: true if the pose is reachable - false otherwise.
+        :param pos: a coordinate dictionary of axis name to value (in hardware referential)
+        :returns: True if the pose is reachable - False otherwise.
         """
         reachable = c_int()
         newPose = self.GetPose()
@@ -704,26 +751,26 @@ class SmarPod(model.Actuator):
         self.core.Smarpod_IsPoseReachable(self._id, byref(newPose), byref(reachable))
         return bool(reachable.value)
 
-    def SetPivot(self, piv_dict: Dict[str, float]):
+    def SetPivot(self, piv_dict: dict[str, float]) -> None:
         """
         Set the pivot point of the device
 
-        piv_dict: Position dictionary, with 'x', 'y', 'z' position. (in hardware referential)
+        :param piv_dict: Position dictionary, with 'x', 'y', 'z' position. (in hardware referential)
         """
         pivot = (c_double * 3)(piv_dict["x"], piv_dict["y"], piv_dict["z"])
         self.core.Smarpod_SetPivot(self._id, pivot)
 
-    def GetPivot(self) -> Dict[str, float]:
+    def GetPivot(self) -> dict[str, float]:
         """
         Get the pivot point from the controller
 
-        returns: position as axis name -> position of axis (in hardware referential)
+        :returns: position as axis name -> position of axis (in hardware referential)
         """
         pivot = (c_double * 3)()
         self.core.Smarpod_GetPivot(self._id, pivot)
         return {'x': pivot[0], 'y': pivot[1], 'z': pivot[2]}
 
-    def _updatePositionInBackground(self):
+    def _updatePositionInBackground(self) -> None:
         """
         Callback to update the position regularly in background in a separate thread
         """
@@ -735,7 +782,7 @@ class SmarPod(model.Actuator):
         except Exception:
             logging.exception("Failed to update the position")
 
-    def _updatePosition(self):
+    def _updatePosition(self) -> None:
         """
         update the position VA
         """
@@ -752,7 +799,7 @@ class SmarPod(model.Actuator):
         logging.debug("Updated position to %s", p)
         self.position._set_value(p, force_write=True)
 
-    def _updateSpeed(self):
+    def _updateSpeed(self) -> None:
         """
         update the speed VA
         """
@@ -770,10 +817,11 @@ class SmarPod(model.Actuator):
         self._speed = speed
         self.speed._set_value(s, force_write=True)
 
-    def _createMoveFuture(self, ref=False):
+    def _createMoveFuture(self, ref: bool = False) -> CancellableFuture:
         """
-        ref: if true, will use a different canceller
-        Return (CancellableFuture): a future that can be used to manage a move
+        Create a future to handle a move.
+        :param ref: if true, will use a different canceller (currently unused)
+        :returns: a future that can be used to manage a move
         """
         f = CancellableFuture()
         f._moving_lock = threading.Lock()  # taken while moving
@@ -782,12 +830,13 @@ class SmarPod(model.Actuator):
         return f
 
     @isasync
-    def reference(self, axes):
+    def reference(self, axes: set[str]) -> CancellableFuture:
         """
-        axes (set of str): Typically, this contains the set of axes to reference.
+        Start the referencing of the axes.
+        :param axes: Typically, this contains the set of axes to reference.
           However, as the SmarPod references all axes together, as long as axes
           contains (only) valid axes, all axes are referenced.
-        returns (Future): object to control the reference request
+        :returns: object to control the reference request
         """
         self._checkReference(axes)
 
@@ -795,13 +844,12 @@ class SmarPod(model.Actuator):
         self._executor.submitf(f, self._doReference, f)
         return f
 
-    def _doReference(self, future):
+    def _doReference(self, future: CancellableFuture) -> None:
         """
         Actually runs the referencing code
-        future (Future): the future it handles
-        raise:
-            IOError: if referencing failed due to hardware
-            CancelledError if was cancelled
+        :param future: the future it handles
+        :raises IOError: if referencing failed due to hardware
+        :raises CancelledError: if was cancelled
         """
         try:
             with future._moving_lock:
@@ -841,9 +889,12 @@ class SmarPod(model.Actuator):
             self.referenced.notify(self.referenced.value)
 
     @isasync
-    def moveAbs(self, pos):
+    def moveAbs(self, pos: dict[str, float]) -> CancellableFuture | model.InstantaneousFuture:
         """
         API call to absolute move
+        :param pos: axis name -> absolute target position, in user referential
+        :returns: object to control the move request
+        :raises ValueError: if the position is not reachable
         """
         if not pos:
             return model.InstantaneousFuture()
@@ -858,14 +909,14 @@ class SmarPod(model.Actuator):
         f = self._executor.submitf(f, self._doMoveAbs, f, pos)
         return f
 
-    def _estimateMoveDuration(self, new_pos) -> float:
+    def _estimateMoveDuration(self, new_pos: dict[str, float]) -> float:
         """
         Estimate the maximum duration of a move
-        new_pos: (dict str -> float): axis name -> absolute target position (in user referential)
+        :param new_pos: axis name -> absolute target position (in user referential)
         Not all axes have to be provided.
         Warning: this is very approximate as the actual speed and acceleration of
         each axis is unknown. Especially for rotations.
-        returns: the duration of the move in seconds
+        :returns: the duration of the move in seconds
         """
         pos = self.position.value
         # Guess the duration by using the speed and acceleration of the positioners,
@@ -879,14 +930,14 @@ class SmarPod(model.Actuator):
 
         return dur_linear + dur_rot  # s
 
-    def _doMoveAbs(self, future, pos):
+    def _doMoveAbs(self, future: CancellableFuture, pos: dict[str, float]) -> None:
         """
         Blocking and cancellable absolute move
-        future (Future): the future it handles
-        pos (dict str -> float): axis name -> absolute target position, in user referential
-        raise:
-            SmarPodError: if the controller reported an error
-            CancelledError: if cancelled before the end of the move
+        :param future: the future it handles
+        :param pos: axis name -> absolute target position, in user referential
+        :raises SmarPodError: if the controller reported an error
+        :raises CancelledError: if cancelled before the end of the move
+        :raises TimeoutError: if the move takes much longer than expected
         """
         last_upd = time.time()
         pos_hw = self._to_hw_axes(pos)
@@ -951,12 +1002,12 @@ class SmarPod(model.Actuator):
 
         logging.debug("Move successfully completed")
 
-    def _cancelCurrentMove(self, future):
+    def _cancelCurrentMove(self, future: CancellableFuture) -> bool:
         """
         Cancels the current move (both absolute, relative, or referencing). Non-blocking.
-        future (Future): the future to stop. Unused, only one future must be
+        :param future: the future to stop. Unused, only one future must be
          running at a time.
-        return (bool): True if it successfully cancelled (stopped) the move.
+        :returns: True if it successfully cancelled (stopped) the move.
         """
         # The difficulty is to synchronise correctly when:
         #  * the task is just starting (not finished requesting axes to move)
@@ -970,9 +1021,11 @@ class SmarPod(model.Actuator):
         return True
 
     @isasync
-    def moveRel(self, shift):
+    def moveRel(self, shift: dict[str, float]) -> CancellableFuture | model.InstantaneousFuture:
         """
         API call for relative move
+        :param shift: axis name -> relative movement, in user referential
+        :returns: object to control the move request
         """
         if not shift:
             return model.InstantaneousFuture()
@@ -983,27 +1036,29 @@ class SmarPod(model.Actuator):
         f = self._executor.submitf(f, self._doMoveRel, f, shift)
         return f
 
-    def _doMoveRel(self, future, shift: dict):
+    def _doMoveRel(self, future: CancellableFuture, shift: dict[str, float]) -> None:
         """
         Do a relative move by converting it into an absolute move
+        :param future: the future it handles
         :param shift: axis name -> relative movement, in user referential
         """
         new_pos = add_coord(self.position.value, shift)
         self._doMoveAbs(future, new_pos)
 
-    def stop(self, axes=None):
+    def stop(self, axes: set[str] | None = None) -> None:
         """
         Stop the SmarPod controller and update position
+        :param axes: the axes to stop. Unused, all axes are always stopped.
         """
         self.Stop()
         self._executor.cancel()
         self._updatePosition()
 
     @staticmethod
-    def scan():
+    def scan() -> list[tuple[str, dict[str, str]]]:
         """
         Search for connected devices
-        return (list of 2-tuple: name (str), args (dict))
+        :returns: for each device found, its name and the arguments to pass to the constructor
         """
         core = SmarPodDLL()
         systems = create_string_buffer(4096)
@@ -1022,11 +1077,13 @@ class SmarPod(model.Actuator):
 # it returns the expected values.
 
 
-def _deref(p, typep):
+def _deref(p: Any, typep: Any) -> Any:
     """
-    p (byref object)
-    typep (c_type): type of pointer
+    Dereference a byref object.
     Use .value to change the value of the object
+    :param p: the byref object
+    :param typep: the ctypes type of the pointed object
+    :returns: the object pointed by p
     """
     # This is using internal ctypes attributes, that might change in later
     # versions. Ugly!
@@ -1041,7 +1098,10 @@ class FakeSmarPodDLL(object):
     Fake SmarPod DLL for simulator
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Initialise the simulated SmarPod, not referenced, at the origin pose.
+        """
         self.pose = Smarpod_Pose()
         self.target = Smarpod_Pose()
         self.properties = {
@@ -1069,7 +1129,13 @@ class FakeSmarPodDLL(object):
         self._current_move_start = time.time()
         self._current_move_finish = time.time()
 
-    def _pose_in_range(self, pose: Smarpod_Pose):
+    def _pose_in_range(self, pose: Smarpod_Pose) -> bool:
+        """
+        Check whether a pose is within the simulated range of all the axes.
+
+        :param pose: the pose to check
+        :returns: True if all the axes of the pose are within range
+        """
         if self._range['x'][0] <= pose.positionX <= self._range['x'][1] and \
             self._range['y'][0] <= pose.positionY <= self._range['y'][1] and \
             self._range['z'][0] <= pose.positionZ <= self._range['z'][1] and \
@@ -1083,8 +1149,9 @@ class FakeSmarPodDLL(object):
     def _estimate_move_duration(self, new_pose: Smarpod_Pose) -> float:
         """
         Estimate the maximum duration of a move
-        new_pose: target position
-        returns: the duration of the move in seconds
+
+        :param new_pose: target position
+        :returns: the duration of the move in seconds
         """
         # Guess the duration by using the speed and acceleration of the positioners,
         # for the requested distance.
@@ -1105,16 +1172,41 @@ class FakeSmarPodDLL(object):
     # DLL functions (fake)
     # These functions are provided by the real SmarPod DLL
 
-    def Smarpod_Open(self, p_id, model, locator, options):
+    def Smarpod_Open(self, p_id: Any, model: c_ulong, locator: c_char_p, options: c_char_p) -> None:
+        """
+        Simulate opening the connection to the device. Does nothing.
+
+        :param p_id: pointer (byref) to the c_uint which would receive the device handle
+        :param model: hardware model code
+        :param locator: locator string of the device
+        :param options: options string (unused)
+        """
         pass
 
-    def Smarpod_Close(self, id):
+    def Smarpod_Close(self, id: c_uint) -> None:
+        """
+        Simulate closing the connection to the device. Does nothing.
+
+        :param id: device handle
+        """
         pass
 
-    def Smarpod_SetSensorMode(self, id, mode):
+    def Smarpod_SetSensorMode(self, id: c_uint, mode: int) -> None:
+        """
+        Simulate setting the sensor mode. Does nothing.
+
+        :param id: device handle
+        :param mode: sensor mode
+        """
         pass
 
-    def Smarpod_FindReferenceMarks(self, id):
+    def Smarpod_FindReferenceMarks(self, id: c_uint) -> None:
+        """
+        Simulate referencing, which takes 2 s, and moves to an arbitrary pose.
+
+        :param id: device handle
+        :raises SmarPodError: if stopped during the referencing
+        """
         self.stopping.clear()
         if self.stopping.wait(2):
             self.referenced = False
@@ -1129,7 +1221,14 @@ class FakeSmarPodDLL(object):
             self.pose.rotationZ = 1.236
             self.referenced = True
 
-    def Smarpod_IsPoseReachable(self, id, p_pos, p_reachable):
+    def Smarpod_IsPoseReachable(self, id: c_uint, p_pos: Any, p_reachable: Any) -> None:
+        """
+        Check whether a pose is within the simulated range.
+
+        :param id: device handle
+        :param p_pos: pointer (byref) to the Smarpod_Pose to check
+        :param p_reachable: pointer (byref) to the c_int which receives 1 if reachable, 0 otherwise
+        """
         reachable = _deref(p_reachable, c_int)
         pos = _deref(p_pos, Smarpod_Pose)
         if self._pose_in_range(pos):
@@ -1137,11 +1236,26 @@ class FakeSmarPodDLL(object):
         else:
             reachable.value = 0
 
-    def Smarpod_IsReferenced(self, id, p_referenced):
+    def Smarpod_IsReferenced(self, id: c_uint, p_referenced: Any) -> None:
+        """
+        Report whether the simulated device is referenced.
+
+        :param id: device handle
+        :param p_referenced: pointer (byref) to the c_int which receives 1 if referenced, 0 otherwise
+        """
         referenced = _deref(p_referenced, c_int)
         referenced.value = 1 if self.referenced else 0
 
-    def Smarpod_Move(self, id, p_pose, hold_time, block):
+    def Smarpod_Move(self, id: c_uint, p_pose: Any, hold_time: c_uint, block: c_int) -> None:
+        """
+        Simulate a move to the given pose.
+
+        :param id: device handle
+        :param p_pose: pointer (byref) to the target Smarpod_Pose
+        :param hold_time: hold time in ms (unused)
+        :param block: if true, only returns once the move is finished
+        :raises SmarPodError: if the pose is unreachable, or if the move was stopped (when blocking)
+        """
         self.stopping.clear()
         pose = _deref(p_pose, Smarpod_Pose)
         move_dur = self._estimate_move_duration(pose)
@@ -1161,7 +1275,14 @@ class FakeSmarPodDLL(object):
                 self._current_move_finish = time.time()
                 raise SmarPodError(SmarPodDLL.STOPPED_ERROR)
 
-    def Smarpod_GetPose(self, id, p_pose):
+    def Smarpod_GetPose(self, id: c_uint, p_pose: Any) -> int:
+        """
+        Report the current simulated pose.
+
+        :param id: device handle
+        :param p_pose: pointer (byref) to the Smarpod_Pose which receives the current pose
+        :returns: SmarPodDLL.OK
+        """
         pose = _deref(p_pose, Smarpod_Pose)
         pose.positionX = self.pose.positionX
         pose.positionY = self.pose.positionY
@@ -1171,7 +1292,13 @@ class FakeSmarPodDLL(object):
         pose.rotationZ = self.pose.rotationZ
         return SmarPodDLL.OK
 
-    def Smarpod_GetMoveStatus(self, id, p_status):
+    def Smarpod_GetMoveStatus(self, id: c_uint, p_status: Any) -> None:
+        """
+        Report whether the simulated device is moving, and update the pose if the move is over.
+
+        :param id: device handle
+        :param p_status: pointer (byref) to the c_int which receives the move status (STOPPED or MOVING)
+        """
         status = _deref(p_status, c_int)
 
         if time.time() > self._current_move_finish:
@@ -1180,7 +1307,12 @@ class FakeSmarPodDLL(object):
         else:
             status.value = SmarPodDLL.MOVING
 
-    def Smarpod_Stop(self, id):
+    def Smarpod_Stop(self, id: c_uint) -> None:
+        """
+        Stop the current move, pretending the device stopped halfway to the target.
+
+        :param id: device handle
+        """
         self.stopping.set()
         # TODO: simulate position in-between
         # Pretend it moved by computing a position halfway between original position and target
@@ -1193,27 +1325,62 @@ class FakeSmarPodDLL(object):
             self.pose.rotationZ = (self.pose.rotationZ + self.target.rotationZ) / 2
             self._current_move_finish = time.time()
 
-    def Smarpod_SetSpeed(self, id, speed_control, speed):
+    def Smarpod_SetSpeed(self, id: c_uint, speed_control: c_int, speed: c_double) -> None:
+        """
+        Set the movement speed.
+
+        :param id: device handle
+        :param speed_control: 1 if the speed control is enabled, 0 otherwise
+        :param speed: speed in m/s
+        """
         self._speed = speed
         self._speed_control = speed_control
 
-    def Smarpod_GetSpeed(self, id, p_speed_control, p_speed):
+    def Smarpod_GetSpeed(self, id: c_uint, p_speed_control: Any, p_speed: Any) -> None:
+        """
+        Report the movement speed.
+
+        :param id: device handle
+        :param p_speed_control: pointer (byref) to the c_int which receives the speed control status
+        :param p_speed: pointer (byref) to the c_double which receives the speed in m/s
+        """
         speed = _deref(p_speed, c_double)
         speed.value = self._speed.value
         speed_control = _deref(p_speed_control, c_int)
         speed_control.value = self._speed_control.value
 
-    def Smarpod_SetAcceleration(self, id, accel_control, accel):
+    def Smarpod_SetAcceleration(self, id: c_uint, accel_control: c_int, accel: c_double) -> None:
+        """
+        Set the movement acceleration.
+
+        :param id: device handle
+        :param accel_control: 1 if the acceleration control is enabled, 0 otherwise
+        :param accel: acceleration in m/s²
+        """
         self._accel = accel
         self._accel_control = accel_control
 
-    def Smarpod_GetAcceleration(self, id, p_accel_control, p_accel):
+    def Smarpod_GetAcceleration(self, id: c_uint, p_accel_control: Any, p_accel: Any) -> None:
+        """
+        Report the movement acceleration.
+
+        :param id: device handle
+        :param p_accel_control: pointer (byref) to the c_int which receives the acceleration control status
+        :param p_accel: pointer (byref) to the c_double which receives the acceleration in m/s²
+        """
         accel = _deref(p_accel, c_double)
         accel.value = self._accel.value
         accel_control = _deref(p_accel_control, c_int)
         accel_control.value = self._accel_control.value
 
-    def Smarpod_GetDLLVersion(self, p_major, p_minor, p_update):
+    def Smarpod_GetDLLVersion(self, p_major: Any, p_minor: Any, p_update: Any) -> None:
+        """
+        Report a fake DLL version (1.2.3).
+
+        :param p_major: pointer (byref) to the c_uint which receives the major version number
+        :param p_minor: pointer (byref) to the c_uint which receives the minor version number
+        :param p_update: pointer (byref) to the c_uint which receives the update version number
+        """
         major = _deref(p_major, c_uint)
         major.value = 1
         minor = _deref(p_minor, c_uint)
@@ -1221,36 +1388,82 @@ class FakeSmarPodDLL(object):
         update = _deref(p_update, c_uint)
         update.value = 3
 
-    def Smarpod_GetPivot(self, id, pivot):
+    def Smarpod_GetPivot(self, id: c_uint, pivot: Array[c_double]) -> int:
+        """
+        Report the pivot point.
+
+        :param id: device handle
+        :param pivot: array of 3 values which receives the pivot point position (x, y, z) in m
+        :returns: SmarPodDLL.OK
+        """
         for i in range(3):
             pivot[i] = self._pivot[i]
         return SmarPodDLL.OK
 
-    def Smarpod_SetPivot(self, id, pivot):
+    def Smarpod_SetPivot(self, id: c_uint, pivot: Array[c_double]) -> int:
+        """
+        Set the pivot point.
+
+        :param id: device handle
+        :param pivot: array of 3 values of the pivot point position (x, y, z) in m
+        :returns: SmarPodDLL.OK
+        """
         for i in range(3):
             self._pivot[i] = pivot[i]
         return SmarPodDLL.OK
 
-    def Smarpod_Set_ui(self, id, prop, val):
+    def Smarpod_Set_ui(self, id: c_uint, prop: c_uint, val: c_uint) -> None:
+        """
+        Set an unsigned integer property.
+
+        :param id: device handle
+        :param prop: property key
+        :param val: new value of the property
+        :raises SmarPodError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SmarPodError(SmarPodDLL.INVALID_PARAMETER_ERROR, "error")
 
         self.properties[prop.value] = val
 
-    def Smarpod_Set_d(self, id, prop, val):
+    def Smarpod_Set_d(self, id: c_uint, prop: c_uint, val: c_double) -> None:
+        """
+        Set a floating point property.
+
+        :param id: device handle
+        :param prop: property key
+        :param val: new value of the property
+        :raises SmarPodError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SmarPodError(SmarPodDLL.INVALID_PARAMETER_ERROR, "error")
 
         self.properties[prop.value] = val
 
-    def Smarpod_Get_ui(self, id, prop, p_val):
+    def Smarpod_Get_ui(self, id: c_uint, prop: c_uint, p_val: Any) -> None:
+        """
+        Report an unsigned integer property.
+
+        :param id: device handle
+        :param prop: property key
+        :param p_val: pointer (byref) to the c_uint which receives the value of the property
+        :raises SmarPodError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SmarPodError(SmarPodDLL.INVALID_PARAMETER_ERROR, "error")
 
         val = _deref(p_val, c_uint)
         val.value = self.properties[prop.value].value
 
-    def Smarpod_Get_d(self, id, prop, p_val):
+    def Smarpod_Get_d(self, id: c_uint, prop: c_uint, p_val: Any) -> None:
+        """
+        Report a floating point property.
+
+        :param id: device handle
+        :param prop: property key
+        :param p_val: pointer (byref) to the c_double which receives the value of the property
+        :raises SmarPodError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SmarPodError(SmarPodDLL.INVALID_PARAMETER_ERROR, "error")
 
@@ -1282,7 +1495,10 @@ class SA_MC_Event(Structure):
         ("u", SA_MC_EventData),
         ]
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: human-readable description of the event
+        """
         return "SA_MC_Event {type: %s, i32: %s}" % \
             (MC_5DOF_DLL.event_name.get(self.type, self.type),
              MC_5DOF_DLL.err_code.get(self.i32, self.i32))
@@ -1314,7 +1530,13 @@ class SA_MC_Pose(Structure):
         ("rz", c_double),
     ]
 
-    def __add__(self, o):
+    def __add__(self, o: "SA_MC_Pose") -> "SA_MC_Pose":
+        """
+        Add two poses, axis by axis.
+
+        :param o: the other pose
+        :returns: a new pose, sum of both poses
+        """
         pose = SA_MC_Pose()
         pose.x = self.x + o.x
         pose.y = self.y + o.y
@@ -1324,7 +1546,13 @@ class SA_MC_Pose(Structure):
         pose.rz = self.rz + o.rz
         return pose
 
-    def __sub__(self, o):
+    def __sub__(self, o: "SA_MC_Pose") -> "SA_MC_Pose":
+        """
+        Subtract two poses, axis by axis.
+
+        :param o: the pose to subtract
+        :returns: a new pose, difference of both poses
+        """
         pose = SA_MC_Pose()
         pose.x = self.x - o.x
         pose.y = self.y - o.y
@@ -1334,14 +1562,18 @@ class SA_MC_Pose(Structure):
         pose.rz = self.rz - o.rz
         return pose
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: human-readable description of the pose
+        """
         return "5DOF Pose. x: %f, y: %f, z: %f, rx: %f, ry: %f, rz: %f" % \
             (self.x, self.y, self.z, self.rx, self.ry, self.rz)
 
-    def asdict(self):
+    def asdict(self) -> dict[str, float]:
         """
-        Convert the pose to a coordinate dictionary (str) -> (double)
-        returns (dict str -> float): Coordinates as axis name -> value.
+        Convert the pose to a coordinate dictionary.
+
+        :returns: coordinates as axis name -> value (in m for x, y, z, and in rad for rx, rz)
         """
         # Note: internally, the system uses metres and degrees for rotation
         pos = {
@@ -1353,12 +1585,13 @@ class SA_MC_Pose(Structure):
         }
         return pos
 
-    def update(self, pos):
+    def update(self, pos: dict[str, float]) -> None:
         """
         Changes the values of some of the axes.
-        pos (dict str -> float): Coordinates as axis name -> value. Not all axes have
-          to be defined.
-        raises ValueError if an unsupported axis name is input
+
+        :param pos: coordinates as axis name -> value (in m for x, y, z, and in rad for rx, rz).
+          Not all axes have to be defined.
+        :raises ValueError: if an unsupported axis name is input
         """
         # Note: internally, the system uses metres and degrees for rotation
         for an, v in pos.items():
@@ -1488,7 +1721,12 @@ class MC_5DOF_DLL(CDLL):
 0x0504: "Error when communicating with controller",
         }
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Load the SA_MC library.
+
+        :raises NotImplementedError: if running on Windows
+        """
         if os.name == "nt":
             raise NotImplementedError("Windows not yet supported")
             # WinDLL.__init__(self, "libSA_MC.dll")  # TODO check it works
@@ -1496,7 +1734,14 @@ class MC_5DOF_DLL(CDLL):
             # Global so that its sub-libraries can access it
             CDLL.__init__(self, "libsmaractmc.so.0", RTLD_GLOBAL)
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Any:
+        """
+        Get a function of the library, with automatic error checking.
+
+        :param name: name of the function
+        :returns: the ctypes function, which raises an SA_MCError on error
+        :raises AttributeError: if the function is not found in the library
+        """
         try:
             func = super(MC_5DOF_DLL, self).__getitem__(name)
         except Exception:
@@ -1506,11 +1751,17 @@ class MC_5DOF_DLL(CDLL):
         return func
 
     @staticmethod
-    def sp_errcheck(result, func, args):
+    def sp_errcheck(result: int, func: Any, args: tuple) -> int:
         """
         Analyse the return value of a call and raise an exception in case of
         error.
         Follows the ctypes.errcheck callback convention
+
+        :param result: the return value of the function call
+        :param func: the ctypes function which was called
+        :param args: the arguments passed to the function
+        :returns: the result, if it is not an error
+        :raises SA_MCError: if the result is an error code
         """
         if result != MC_5DOF_DLL.SA_MC_OK:
             raise SA_MCError(result, "Call to %s() failed with error 0x%x: %s" %
@@ -1520,27 +1771,41 @@ class MC_5DOF_DLL(CDLL):
 
 
 class SA_MCError(IOError):
-    def __init__(self, errno, strerror, *args, **kwargs):
+    """
+    Error reported by the SA_MC library
+    """
+    def __init__(self, errno: int, strerror: str, *args: Any, **kwargs: Any) -> None:
+        """
+        :param errno: SA_MC error code
+        :param strerror: error message
+        """
         super(SA_MCError, self).__init__(errno, strerror, *args, **kwargs)
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: the error message
+        """
         return self.strerror
 
 
 class MC_5DOF(model.Actuator):
+    """
+    A driver for a SmarAct SA_MC Actuator, custom build for Delmic, with 5 degrees of freedom.
+    """
 
-    def __init__(self, name, role, locator, axes, ref_on_init=False, linear_speed=0.01,
-                 rotary_speed=0.0174533, hold_time=float("inf"), settle_time=0,
-                 pos_deactive_after_ref=False, **kwargs):
+    def __init__(self, name: str, role: str, locator: str, axes: dict[str, dict[str, Any]],
+                 ref_on_init: bool = False, linear_speed: float = 0.01,
+                 rotary_speed: float = 0.0174533, hold_time: float = float("inf"), settle_time: float = 0,
+                 pos_deactive_after_ref: bool = False, **kwargs: Any) -> None:
         """
         A driver for a SmarAct SA_MC Actuator, custom build for Delmic.
         Has 5 degrees of freedom
         This driver uses a DLL provided by SmarAct which connects via
         USB or TCP/IP using a locator string.
 
-        name: (str)
-        role: (str)
-        locator: (str) Use "fake" for a simulator.
+        :param name: name of the component
+        :param role: role of the component
+        :param locator: Use "fake" for a simulator.
             For a real device, MCS controllers with USB interface can be addressed with the
             following locator syntax:
                 usb:id:<id>
@@ -1548,16 +1813,7 @@ class MC_5DOF(model.Actuator):
             is printed on the MCS controller.
             If the controller has a TCP/IP connection, use:
                 network:<ip>:<port>
-        ref_on_init: (bool) determines if the controller should automatically reference
-            on initialization
-        hold_time (float>=0): the hold time, in seconds, for the actuator after the target position is reached.
-            Default is infinite (float('inf') in Python, .inf in YAML). Can be also set to 0 to disable hold.
-            Is set to the same value for all channels.
-        settle_time (float>=0): extra waiting time after a move, to ensure that
-          vibrations are entirely stopped on the sample.
-        linear_speed: (float) the default speed (in m/s) of the linear actuators
-        rotary_speed: (float) the default speed (in rad/s) of the rotary actuators
-        axes: dict str (axis name) -> dict (axis parameters)
+        :param axes: axis name -> axis parameters
             The following axes must all be present:
             x, y, z, rx, rz
             Note: internally in the driver, ry exists, but has a range of (0,0),
@@ -1567,8 +1823,19 @@ class MC_5DOF(model.Actuator):
                 range: [float, float], default is -1 -> 1
                 unit: (str) default is "m" for x, y, z and "rad" for the r*
             }
-        pos_deactive_after_ref (bool): if True, will move to the deactive position
+        :param ref_on_init: determines if the controller should automatically reference
+            on initialization
+        :param linear_speed: the default speed (in m/s) of the linear actuators
+        :param rotary_speed: the default speed (in rad/s) of the rotary actuators
+        :param hold_time: the hold time (>= 0), in seconds, for the actuator after the target position is reached.
+            Default is infinite (float('inf') in Python, .inf in YAML). Can be also set to 0 to disable hold.
+            Is set to the same value for all channels.
+        :param settle_time: extra waiting time (>= 0) after a move, in seconds, to ensure that
+          vibrations are entirely stopped on the sample.
+        :param pos_deactive_after_ref: if True, will move to the deactive position
             defined in metadata after referencing
+        :raises ValueError: if the axes definition or the settle_time are invalid
+        :raises HwError: if the device cannot be found
         """
         if locator != "fake":
             self.core = MC_5DOF_DLL()
@@ -1677,7 +1944,10 @@ class MC_5DOF(model.Actuator):
         self.set_hold_time(hold_time)
         self._updatePosition()
 
-    def terminate(self):
+    def terminate(self) -> None:
+        """
+        Stop the actuator and close the connection to the device.
+        """
         # should be safe to close the device multiple times if terminate is called more than once.
         if self._executor:
             self.stop()
@@ -1686,7 +1956,13 @@ class MC_5DOF(model.Actuator):
             self.core.SA_MC_Close(self._id)
         super(MC_5DOF, self).terminate()
 
-    def updateMetadata(self, md):
+    def updateMetadata(self, md: dict[str, Any]) -> None:
+        """
+        Update the metadata. If the pivot position is updated, it is also sent to the controller.
+
+        :param md: metadata key -> value
+        :raises ValueError: if MD_PIVOT_POS or MD_FAV_POS_DEACTIVE are not valid coordinates
+        """
         if model.MD_PIVOT_POS in md:
             pivot = md[model.MD_PIVOT_POS]
             if not (isinstance(pivot, dict) and set(pivot.keys()) == {"x", "y", "z"}):
@@ -1706,17 +1982,14 @@ class MC_5DOF(model.Actuator):
     # API Calls
     # Functions to set the property values in the controller, categorized by data type
 
-    def GetProperty_s(self, property_key, bufferSize=256, handle=None):
+    def GetProperty_s(self, property_key: int, bufferSize: int = 256, handle: int | None = None) -> str:
         """
-        Parameters:
-         - property_key: The property key.
-         - bufferSize = 256: In: the size of the buffer.  Out: the written
-        number of characters +1 (for the string termination 0-byte)  if
-        successful or the required buffer size, if not.
-        - handle: int or None: If None, it will use ._id
+        Read a string property.
 
-        Return value(s):
-         - outBuffer: A string
+        :param property_key: The property key.
+        :param bufferSize: the size of the buffer.
+        :param handle: If None, it will use ._id
+        :returns: the value of the property
         """
         if handle is None:
             handle = self._id
@@ -1727,27 +2000,52 @@ class MC_5DOF(model.Actuator):
         self.core.SA_MC_GetProperty_s(handle, c_uint32(property_key), buf, byref(slen))
         return buf.value.decode("latin1")
 
-    def SetProperty_f64(self, property_key, value):
+    def SetProperty_f64(self, property_key: int, value: float) -> None:
+        """
+        Write a floating point property.
+
+        :param property_key: the property key
+        :param value: the new value
+        """
         self.core.SA_MC_SetProperty_f64(self._id, c_uint32(property_key), c_double(value))
 
-    def SetProperty_i32(self, property_key, value):
+    def SetProperty_i32(self, property_key: int, value: int) -> None:
+        """
+        Write an integer property.
+
+        :param property_key: the property key
+        :param value: the new value
+        """
         self.core.SA_MC_SetProperty_i32(self._id, c_uint32(property_key), c_int32(value))
 
-    def GetProperty_f64(self, property_key):
+    def GetProperty_f64(self, property_key: int) -> float:
+        """
+        Read a floating point property.
+
+        :param property_key: the property key
+        :returns: the value of the property
+        """
         ret_val = c_double()
         self.core.SA_MC_GetProperty_f64(self._id, c_uint32(property_key), byref(ret_val))
         return ret_val.value
 
-    def GetProperty_i32(self, property_key):
+    def GetProperty_i32(self, property_key: int) -> int:
+        """
+        Read an integer property.
+
+        :param property_key: the property key
+        :returns: the value of the property
+        """
         ret_val = c_int32()
         self.core.SA_MC_GetProperty_i32(self._id, c_uint32(property_key), byref(ret_val))
         return ret_val.value
 
-    def WaitForEvent(self, timeout=float("inf")):
+    def WaitForEvent(self, timeout: float = float("inf")) -> SA_MC_Event:
         """
         Blocks until event is triggered or timeout.
-        timeout (float): maximum time to wait in s. If inf, it will wait forever.
-        returns (SA_MC_Event): the event code that was triggered
+
+        :param timeout: maximum time to wait in s. If inf, it will wait forever.
+        :returns: the event that was triggered
         """
         if timeout == float("inf"):
             t = MC_5DOF_DLL.SA_MC_INFINITE
@@ -1757,23 +2055,28 @@ class MC_5DOF(model.Actuator):
         self.core.SA_MC_WaitForEvent(self._id, byref(ev), t)
         return ev
 
-    def Reference(self):
+    def Reference(self) -> None:
+        """
+        Start referencing the controller. Non-blocking.
+        """
         # Reference the controller. Note - this is asynchronous
         self.core.SA_MC_Reference(self._id)
 
-    def _is_referenced(self):
+    def _is_referenced(self) -> bool:
         """
         Ask the controller if it is referenced
+
+        :returns: True if the controller is referenced
         """
         return bool(self.GetProperty_i32(MC_5DOF_DLL.SA_MC_PKEY_IS_REFERENCED))
 
-    def Move(self, pos):
+    def Move(self, pos: dict[str, float]) -> None:
         """
         Move to pose command.
-        pos: (dict str -> float) axis name -> position
-            This is converted to the pose C-struct which is sent to the SA_MC DLL
 
-        Raises: SA_MCError if a problem occurs
+        :param pos: axis name -> position (in m or rad)
+            This is converted to the pose C-struct which is sent to the SA_MC DLL
+        :raises SA_MCError: if a problem occurs
         """
         # convert into a pose, using the current position for non-moving axes
         newPose = self.GetPose()
@@ -1797,52 +2100,57 @@ class MC_5DOF(model.Actuator):
         """
         Get the current pose of the SA_MC
 
-        returns: the pose object, with all 5 axes set to the latest known position.
-        raises: SA_MCError on error. In particular, if the axes haven't been
-        referenced, it will fail.
+        :returns: the pose object, with all 5 axes set to the latest known position.
+        :raises SA_MCError: on error. In particular, if the axes haven't been
+          referenced, it will fail.
         """
         pose = SA_MC_Pose()
         self.core.SA_MC_GetPose(self._id, byref(pose))
         return pose
 
-    def Stop(self):
+    def Stop(self) -> None:
         """
         Stop command sent to the SA_MC
         """
         logging.debug("Stopping...")
         self.core.SA_MC_Stop(self._id)
 
-    def get_linear_speed(self):
+    def get_linear_speed(self) -> float:
         """
-        Returns (float) the linear speed of the SA_MC motion in m/s
+        :returns: the linear speed of the SA_MC motion in m/s
         """
         return self.GetProperty_f64(MC_5DOF_DLL.SA_MC_PKEY_MAX_SPEED_LINEAR_AXES)
 
-    def set_linear_speed(self, value):
+    def set_linear_speed(self, value: float) -> None:
         """
         Set the linear speed of the SA_MC motion on all axes
-        value: (float) indicating speed for all axes in m/s
+
+        :param value: speed for all axes in m/s
         """
         logging.debug("Setting linear speed to %f", value)
         self.SetProperty_f64(MC_5DOF_DLL.SA_MC_PKEY_MAX_SPEED_LINEAR_AXES, value)
 
-    def get_rotary_speed(self):
+    def get_rotary_speed(self) -> float:
         """
-        Returns (float) the rotary speed of the SA_MC motion in deg/s
+        :returns: the rotary speed of the SA_MC motion in deg/s
         """
         return self.GetProperty_f64(MC_5DOF_DLL.SA_MC_PKEY_MAX_SPEED_ROTARY_AXES)
 
-    def set_rotary_speed(self, value):
+    def set_rotary_speed(self, value: float) -> None:
         """
         Set the rotary speed of the SA_MC motion for all axes
-        value: (float) indicating speed for all axes in deg/s
+
+        :param value: speed for all axes in deg/s
         """
         logging.debug("Setting rotary speed to %f", value)
         self.SetProperty_f64(MC_5DOF_DLL.SA_MC_PKEY_MAX_SPEED_ROTARY_AXES, value)
 
-    def get_hold_time(self, value):
+    def get_hold_time(self, value: Any) -> float:
         """
-        returns (float): time to hold the axis in s. float("inf") if holds forever.
+        Read the duration that the axis actively holds in position after the end of a move.
+
+        :param value: unused
+        :returns: time to hold the axis in s. float("inf") if holds forever.
         """
         ht = self.GetProperty_i32(MC_5DOF_DLL.SA_MC_PKEY_HOLD_TIME)
 
@@ -1851,11 +2159,12 @@ class MC_5DOF(model.Actuator):
         else:
             return ht / 1000
 
-    def set_hold_time(self, value):
+    def set_hold_time(self, value: float) -> None:
         """
         Set the duration that the axis should actively hold in position after the
           end of a move.
-        value: (float) time to hold the axis in s. Use inf to hold forever.
+
+        :param value: time to hold the axis in s. Use inf to hold forever.
         """
         if value == float("inf"):
             ht = MC_5DOF_DLL.SA_MC_INFINITE
@@ -1865,12 +2174,11 @@ class MC_5DOF(model.Actuator):
         logging.debug("Setting hold time to %s", ht)
         self.SetProperty_i32(MC_5DOF_DLL.SA_MC_PKEY_HOLD_TIME, ht)
 
-    def SetPivot(self, piv_dict):
+    def SetPivot(self, piv_dict: dict[str, float]) -> None:
         """
         Set the pivot point of the device
 
-        piv_dict (dict str -> float): Position dictionary
-            must have 'x', 'y', 'z'
+        :param piv_dict: axis name -> position in m. Must have 'x', 'y', 'z'
         """
         pivot = SA_MC_Vec3()
         pivot.x = piv_dict["x"]
@@ -1878,27 +2186,31 @@ class MC_5DOF(model.Actuator):
         pivot.z = piv_dict["z"]
         self.core.SA_MC_SetPivot(self._id, byref(pivot))
 
-    def GetPivot(self):
+    def GetPivot(self) -> dict[str, float]:
         """
         Get the pivot point from the controller
 
-        returns: a dictionary (str -> float) of the axis and the pivot point
+        :returns: axis name (x, y, z) -> position of the pivot point in m
         """
         pivot = SA_MC_Vec3()
         self.core.SA_MC_GetPivot(self._id, byref(pivot))
         return {'x': pivot.x, 'y': pivot.y, 'z': pivot.z}
 
-    def stop(self, axes=None):
+    def stop(self, axes: set[str] | None = None) -> None:
         """
         Stop the SA_MC controller and update position
+
+        :param axes: unused, all the axes are always stopped
         """
         self.Stop()
         self._executor.cancel()
         self._updatePosition()
 
-    def _updatePosition(self):
+    def _updatePosition(self) -> None:
         """
         update the position VA
+
+        :raises SA_MCError: if reading the position failed for another reason than not being referenced
         """
         try:
             p = self.GetPose().asdict()
@@ -1912,9 +2224,9 @@ class MC_5DOF(model.Actuator):
         logging.debug("Updated position to %s", p)
         self.position._set_value(p, force_write=True)
 
-    def _createMoveFuture(self):
+    def _createMoveFuture(self) -> CancellableFuture:
         """
-        Return (CancellableFuture): a future that can be used to manage a move
+        :returns: a future that can be used to manage a move
         """
         f = CancellableFuture()
         f._moving_lock = threading.RLock()  # taken while moving
@@ -1923,10 +2235,13 @@ class MC_5DOF(model.Actuator):
         return f
 
     @isasync
-    def reference(self, axes):
+    def reference(self, axes: set[str]) -> CancellableFuture:
         """
         reference usually takes axes as an argument. However, the SA_MC references all
         axes together so this argument is extraneous.
+
+        :param axes: the axes to reference (all the axes are referenced anyway)
+        :returns: a future which is done when the referencing is over
         """
         self._checkReference(axes)
 
@@ -1934,13 +2249,13 @@ class MC_5DOF(model.Actuator):
         self._executor.submitf(f, self._doReference, f)
         return f
 
-    def _doReference(self, future):
+    def _doReference(self, future: CancellableFuture) -> None:
         """
         Actually runs the referencing code
-        future (Future): the future it handles
-        raise:
-            IOError: if referencing failed due to hardware
-            CancelledError if was cancelled
+
+        :param future: the future it handles
+        :raises IOError: if referencing failed due to hardware
+        :raises CancelledError: if was cancelled
         """
         try:
             with future._moving_lock:
@@ -2010,9 +2325,12 @@ class MC_5DOF(model.Actuator):
             self.referenced.notify(self.referenced.value)
 
     @isasync
-    def moveAbs(self, pos):
+    def moveAbs(self, pos: dict[str, float]) -> CancellableFuture | model.InstantaneousFuture:
         """
         API call to absolute move
+
+        :param pos: axis name -> absolute target position
+        :returns: a future which is done when the move is over
         """
         if not pos:
             return model.InstantaneousFuture()
@@ -2024,11 +2342,12 @@ class MC_5DOF(model.Actuator):
         f = self._executor.submitf(f, self._doMoveAbs, f, pos)
         return f
 
-    def _estimateMoveDuration(self, new_pos):
+    def _estimateMoveDuration(self, new_pos: dict[str, float]) -> float:
         """
         Estimate the maximum duration of a move
-        new_pos: (dict str -> float): axis name -> absolute target position
-        returns: the duration of the move in seconds
+
+        :param new_pos: axis name -> absolute target position
+        :returns: the duration of the move in seconds
         """
         pos = self._applyInversion(self.position.value)
         return max(
@@ -2039,15 +2358,17 @@ class MC_5DOF(model.Actuator):
             abs(new_pos.get('rz', 0) - pos['rz']) / self.rotary_speed,
             )
 
-    def _doMoveAbs(self, future, pos, retrial=False):
+    def _doMoveAbs(self, future: CancellableFuture, pos: dict[str, float], retrial: bool = False) -> None:
         """
         Blocking and cancellable absolute move
-        future (Future): the future it handles
-        _pos (dict str -> float): axis name -> absolute target position
-        retrial (bool): indicates that the movement is being retried, due to a timeout error
-        raise:
-            SA_MCError: if the controller reported an error
-            CancelledError: if cancelled before the end of the move
+
+        :param future: the future it handles
+        :param pos: axis name -> absolute target position
+        :param retrial: indicates that the movement is being retried, due to a timeout error
+        :raises SA_MCError: if the controller reported an error
+        :raises CancelledError: if cancelled before the end of the move
+        :raises TimeoutError: if the move took much longer than expected
+        :raises IndexError: if the target position is unreachable
         """
         dur = self._estimateMoveDuration(pos)
         end = time.time() + dur
@@ -2135,12 +2456,13 @@ class MC_5DOF(model.Actuator):
 
         logging.debug("Move successfully completed")
 
-    def _cancelCurrentMove(self, future):
+    def _cancelCurrentMove(self, future: CancellableFuture) -> bool:
         """
         Cancels the current move (both absolute or relative). Non-blocking.
-        future (Future): the future to stop. Unused, only one future must be
+
+        :param future: the future to stop. Unused, only one future must be
          running at a time.
-        return (bool): True if it successfully cancelled (stopped) the move.
+        :returns: True if it successfully cancelled (stopped) the move.
         """
         # The difficulty is to synchronise correctly when:
         #  * the task is just starting (not finished requesting axes to move)
@@ -2154,9 +2476,12 @@ class MC_5DOF(model.Actuator):
         return True
 
     @isasync
-    def moveRel(self, shift):
+    def moveRel(self, shift: dict[str, float]) -> CancellableFuture | model.InstantaneousFuture:
         """
         API call for relative move
+
+        :param shift: axis name -> relative shift
+        :returns: a future which is done when the move is over
         """
         if not shift:
             return model.InstantaneousFuture()
@@ -2166,9 +2491,12 @@ class MC_5DOF(model.Actuator):
         f = self._executor.submitf(f, self._doMoveRel, f, shift)
         return f
 
-    def _doMoveRel(self, future, shift):
+    def _doMoveRel(self, future: CancellableFuture, shift: dict[str, float]) -> None:
         """
         Do a relative move by converting it into an absolute move
+
+        :param future: the future it handles
+        :param shift: axis name -> relative shift
         """
         pos = self._applyInversion(add_coord(self.position.value, shift))
         self._doMoveAbs(future, pos)
@@ -2179,9 +2507,9 @@ class FakeMC_5DOF_DLL(object):
     Fake TrGlide DLL for simulator
     """
 
-    def __init__(self, axes=None):
+    def __init__(self, axes: dict[str, dict[str, Any]] | None = None) -> None:
         """
-        axes: dict str (axis name) -> dict (axis parameters).
+        :param axes: axis name -> axis parameters.
           Allows to change the default range for some of the axes.
           The parameters should include "range", which is in m for the linear axes,
           and in rad for the rotational axes.
@@ -2225,7 +2553,12 @@ class FakeMC_5DOF_DLL(object):
         self._last_time = time.time()
         self._current_move_finish = time.time()
 
-    def _pose_in_range(self, pose):
+    def _pose_in_range(self, pose: SA_MC_Pose) -> bool:
+        """
+        Check whether a pose is within the range of all the axes.
+        :param pose: the pose to check
+        :returns: True if all the axes of the pose are within their range
+        """
         return self._range['x'][0] <= pose.x <= self._range['x'][1] and \
             self._range['y'][0] <= pose.y <= self._range['y'][1] and \
             self._range['z'][0] <= pose.z <= self._range['z'][1] and \
@@ -2233,12 +2566,13 @@ class FakeMC_5DOF_DLL(object):
             self._range['ry'][0] <= pose.ry <= self._range['ry'][1] and \
             self._range['rz'][0] <= pose.rz <= self._range['rz'][1]
 
-    def _calc_move_after_dt(self, a, speed, dt):
+    def _calc_move_after_dt(self, a: str, speed: float, dt: float) -> float:
         """
         Calculates the new position for a given axis after a time dt at speed
-        a (str): the axis name attribute ('x', 'y', 'z', 'rx', 'rz')
-        speed (float): the speed of that axis
-        dt (float): time differential
+        :param a: the axis name attribute ('x', 'y', 'z', 'rx', 'rz')
+        :param speed: the speed of that axis
+        :param dt: time differential in s
+        :returns: the new position of the axis
         """
         d = getattr(self.target, a) - getattr(self.pose, a)
         if d >= 0:
@@ -2252,7 +2586,7 @@ class FakeMC_5DOF_DLL(object):
 
         return new_pos
 
-    def _update_current_pos(self):
+    def _update_current_pos(self) -> None:
         """
         Update the self.pose if a move is active
         """
@@ -2279,31 +2613,50 @@ class FakeMC_5DOF_DLL(object):
     These functions are provided by the real SA_MC DLL
     """
 
-    def SA_MC_Open(self, id, options):
+    def SA_MC_Open(self, id: Any, options: c_char_p) -> None:
+        """
+        Simulate opening the connection to the device.
+        :param id: reference to the handle of the device
+        :param options: the option string (eg, model and locator)
+        """
         logging.debug("sim MC5DOF: Starting")
 
-    def SA_MC_Close(self, id):
+    def SA_MC_Close(self, id: c_uint32) -> None:
+        """
+        Simulate closing the connection to the device.
+        :param id: handle of the device
+        """
         logging.debug("sim MC5DOF: Closing")
 
-    def SA_MC_GetPivot(self, id, p_piv):
+    def SA_MC_GetPivot(self, id: c_uint32, p_piv: Any) -> None:
+        """
+        Read the pivot point.
+        :param id: handle of the device
+        :param p_piv: reference to a SA_MC_Vec3, updated with the pivot point
+        """
         val = _deref(p_piv, SA_MC_Vec3)
         val.value = self._pivot
         logging.debug("sim MC5DOF: Get pivot: (%f, %f, %f)" % (self._pivot.x, self._pivot.y, self._pivot.z))
 
-    def SA_MC_SetPivot(self, id, p_piv):
+    def SA_MC_SetPivot(self, id: c_uint32, p_piv: Any) -> None:
+        """
+        Set the pivot point.
+        :param id: handle of the device
+        :param p_piv: reference to a SA_MC_Vec3, containing the new pivot point
+        """
         self._pivot = _deref(p_piv, SA_MC_Vec3)
         logging.debug("sim MC5DOF: Setting pivot to (%f, %f, %f)" % (self._pivot.x, self._pivot.y, self._pivot.z))
 
     ATOL_LINEAR_POS = 100e-6
 
-    def _check_reachable_position(self, current_pos, target_pos):
+    def _check_reachable_position(self, current_pos: dict[str, float], target_pos: dict[str, float]) -> None:
         """
         Check that the target position is unreachable from the current stage position. This would happen if one the
         stage axes is near to the maximum range, and the target movement is not done on all linear axes.
         N.B.: This is to simulate the actual behaviour of the stage.
-        :param current_pos: (dict) current position of the stage.
-        :param target_pos: (target) target position to move the stage to.
-        :raises: (SA_MCError) if the target move is unreachable
+        :param current_pos: current position of the stage, axis name -> position.
+        :param target_pos: target position to move the stage to, axis name -> position.
+        :raises SA_MCError: if the target move is unreachable
         """
         linear_axes = {'x', 'y', 'z'}
         rot_axes = {'rx', 'rz'}
@@ -2315,7 +2668,13 @@ class FakeMC_5DOF_DLL(object):
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_POSE_UNREACHABLE, "Unreachable target position, please move "
                                                                            "all x,y,z axes at the same time.")
 
-    def SA_MC_Move(self, id, p_pose):
+    def SA_MC_Move(self, id: c_uint32, p_pose: Any) -> None:
+        """
+        Start a (simulated) move to the given pose.
+        :param id: handle of the device
+        :param p_pose: reference to a SA_MC_Pose, containing the target pose
+        :raises SA_MCError: if the target pose is out of range or unreachable
+        """
         self.stopping.clear()
         pose = _deref(p_pose, SA_MC_Pose)
         if self._pose_in_range(pose):
@@ -2345,7 +2704,14 @@ class FakeMC_5DOF_DLL(object):
         else:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_POSE_UNREACHABLE, f"Position not in range: {pose}.")
 
-    def SA_MC_GetPose(self, id, p_pose):
+    def SA_MC_GetPose(self, id: c_uint32, p_pose: Any) -> int:
+        """
+        Read the current pose.
+        :param id: handle of the device
+        :param p_pose: reference to a SA_MC_Pose, updated with the current pose
+        :returns: SA_MC_OK
+        :raises SA_MCError: if the device is not referenced
+        """
         if not self.properties[MC_5DOF_DLL.SA_MC_PKEY_IS_REFERENCED].value:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_NOT_REFERENCED, "Not referenced error")
 
@@ -2362,51 +2728,101 @@ class FakeMC_5DOF_DLL(object):
         logging.debug("sim MC5DOF: position: %s" % (pose,))
         return MC_5DOF_DLL.SA_MC_OK
 
-    def SA_MC_Stop(self, id):
+    def SA_MC_Stop(self, id: c_uint32) -> None:
+        """
+        Stop the current move.
+        :param id: handle of the device
+        """
         logging.debug("sim MC5DOF: Stopping")
         self.stopping.set()
         self._update_current_pos()
         self._current_move_finish = time.time()
 
-    def SA_MC_Reference(self, id):
+    def SA_MC_Reference(self, id: c_uint32) -> None:
+        """
+        Start a (simulated) referencing procedure.
+        :param id: handle of the device
+        """
         logging.debug("sim MC5DOF: Starting referencing...")
         self.properties[MC_5DOF_DLL.SA_MC_PKEY_IS_REFERENCED] = c_int32(0)
         self.stopping.clear()
         self._current_move_finish = time.time() + 5.0
         self._referencing = True
 
-    def SA_MC_SetProperty_f64(self, id, prop, val):
+    def SA_MC_SetProperty_f64(self, id: c_uint32, prop: c_uint32, val: c_double) -> None:
+        """
+        Set a float property.
+        :param id: handle of the device
+        :param prop: property key
+        :param val: new value
+        :raises SA_MCError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_INVALID_PROPERTY, "error")
 
         self.properties[prop.value] = val
 
-    def SA_MC_SetProperty_i32(self, id, prop, val):
+    def SA_MC_SetProperty_i32(self, id: c_uint32, prop: c_uint32, val: c_int32) -> None:
+        """
+        Set an integer property.
+        :param id: handle of the device
+        :param prop: property key
+        :param val: new value
+        :raises SA_MCError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_INVALID_PROPERTY, "error")
 
         self.properties[prop.value] = val
 
-    def SA_MC_GetProperty_f64(self, id, prop, p_val):
+    def SA_MC_GetProperty_f64(self, id: c_uint32, prop: c_uint32, p_val: Any) -> None:
+        """
+        Read a float property.
+        :param id: handle of the device
+        :param prop: property key
+        :param p_val: reference to a c_double, updated with the value
+        :raises SA_MCError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_INVALID_PROPERTY, "error")
 
         val = _deref(p_val, c_double)
         val.value = self.properties[prop.value].value
 
-    def SA_MC_GetProperty_i32(self, id, prop, p_val):
+    def SA_MC_GetProperty_i32(self, id: c_uint32, prop: c_uint32, p_val: Any) -> None:
+        """
+        Read an integer property.
+        :param id: handle of the device
+        :param prop: property key
+        :param p_val: reference to a c_int32, updated with the value
+        :raises SA_MCError: if the property is unknown
+        """
         if not prop.value in self.properties:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_INVALID_PROPERTY, "error")
 
         val = _deref(p_val, c_int32)
         val.value = self.properties[prop.value].value
 
-    def SA_MC_GetProperty_s(self, id, property_key, val, ioArraySize):
+    def SA_MC_GetProperty_s(self, id: c_uint32, property_key: c_uint32, val: Any, ioArraySize: Any) -> None:
+        """
+        Read a string property.
+        :param id: handle of the device
+        :param property_key: property key
+        :param val: string buffer, updated with the value
+        :param ioArraySize: reference to the size of the buffer
+        :raises SA_MCError: if the property is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_MCError(MC_5DOF_DLL.SA_MC_ERROR_INVALID_PROPERTY, "error")
         val.value = self.properties[property_key.value]
 
-    def SA_MC_WaitForEvent(self, id, p_ev, timeout):
+    def SA_MC_WaitForEvent(self, id: c_uint32, p_ev: Any, timeout: c_uint) -> None:
+        """
+        Block until the current move is finished, it is stopped, or the timeout is reached.
+        :param id: handle of the device
+        :param p_ev: reference to a SA_MC_Event, updated with the event that happened
+        :param timeout: maximum time to wait in ms
+        """
         ev = _deref(p_ev, SA_MC_Event)
         start_time = time.time()
         # flags to indicate possible cancellations or timeouts
@@ -2445,6 +2861,9 @@ class FakeMC_5DOF_DLL(object):
 
 
 class SA_CTL_TransmitHandle_t(c_uint32):
+    """
+    Handle of a transmission (output buffer) of the SA_CTL library.
+    """
     pass
 
 
@@ -2884,7 +3303,11 @@ class SA_CTLDLL(CDLL):
     SA_CTL_UNIT_METER = 0x00000002
     SA_CTL_UNIT_DEGREE = 0x00000003
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Load the SA_CTL library.
+        :raises NotImplementedError: if running on Windows
+        """
         if os.name == "nt":
             raise NotImplementedError("Windows not yet supported")
             # WinDLL.__init__(self, "libSA_CTL.dll")  # TODO check it works
@@ -2896,7 +3319,13 @@ class SA_CTLDLL(CDLL):
         self.SA_CTL_GetFullVersionString.restype = c_char_p
         self.SA_CTL_GetFullVersionString.errcheck = lambda r, f, a: r  # Always happy
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Callable:
+        """
+        Get a function of the library, with the error checking set up.
+        :param name: name of the function
+        :returns: the library function
+        :raises AttributeError: if the function is not found in the library
+        """
         try:
             func = super(SA_CTLDLL, self).__getitem__(name)
         except Exception:
@@ -2907,11 +3336,16 @@ class SA_CTLDLL(CDLL):
         return func
 
     @staticmethod
-    def sp_errcheck(result, func, args):
+    def sp_errcheck(result: int, func: Callable, args: tuple) -> int:
         """
         Analyse the return value of a call and raise an exception in case of
         error.
         Follows the ctypes.errcheck callback convention
+        :param result: the return value of the function call
+        :param func: the function called
+        :param args: the arguments passed to the function
+        :returns: the return value of the function call
+        :raises SA_CTLError: if the result is an error code
         """
         if result != SA_CTLDLL.SA_CTL_ERROR_NONE:
             raise SA_CTLError(result, "Call to %s() failed with error 0x%x: %s" %
@@ -2920,25 +3354,40 @@ class SA_CTLDLL(CDLL):
         return result
 
 class SA_CTLError(IOError):
-    def __init__(self, errno, strerror, *args, **kwargs):
+    """
+    Error reported by the SA_CTL library.
+    """
+    def __init__(self, errno: int, strerror: str, *args, **kwargs) -> None:
+        """
+        :param errno: the error code
+        :param strerror: the error message
+        """
         super(SA_CTLError, self).__init__(errno, strerror, *args, **kwargs)
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        :returns: the error message
+        """
         return self.strerror
 
 
 class MCS2(model.Actuator):
+    """
+    Driver for a SmarAct MCS2 controller, with its positioners (linear or rotational).
+    """
 
-    def __init__(self, name, role, locator, ref_on_init=False, refproc=REFPROC_STD, axes=None, speed=1e-3, accel=1e-3,
-                 hold_time=float('inf'), pos_deactive_after_ref=False, param_file=None, **kwargs):
+    def __init__(self, name: str, role: str, locator: str, ref_on_init: bool = False, refproc: str = REFPROC_STD,
+                 axes: dict[str, dict[str, Any]] | None = None, speed: float = 1e-3, accel: float = 1e-3,
+                 hold_time: float = float('inf'), pos_deactive_after_ref: bool = False,
+                 param_file: str | None = None, **kwargs) -> None:
         """
         A driver for a SmarAct MCS2 Actuator.
         This driver uses a DLL provided by SmarAct which connects via
         USB or TCP/IP using a locator string.
 
-        name: (str)
-        role: (str)
-        locator: (str) Use "fake" for a simulator.
+        :param name: name of the component
+        :param role: role of the component
+        :param locator: Use "fake" for a simulator.
             For a real device, MCS controllers with USB interface can be addressed with the
             following locator syntax:
                 usb:sn:<serialnumber>
@@ -2946,9 +3395,9 @@ class MCS2(model.Actuator):
             If the controller has a TCP/IP connection, use one of:
                 network:<ipv4>
                 network:sn:<serialnumber>
-        ref_on_init: (bool) determines if the controller should automatically reference
+        :param ref_on_init: determines if the controller should automatically reference
             on initialization
-        refproc (str): referencing (aka homing) procedure name. For now only "multi-phase" or "standard" is accepted.
+        :param refproc: referencing (aka homing) procedure name. For now only "multi-phase" or "standard" is accepted.
             Default is "standard". "standard" procedure calls the device referencing procedure.
             "multi-phase" executes a metadata-driven referencing procedure intended for mechanically constrained systems
             (e.g. L-slot geometries). The order of referencing is defined by the 'AXES_ORDER_REF' metadata. Axes listed
@@ -2957,28 +3406,28 @@ class MCS2(model.Actuator):
             If 'pos_deactive_after_ref' is True, all referenced axes are finally moved to the parking positions defined
             by 'FAV_POS_DEACTIVE'. Failed references are retried automatically until all axes are referenced or the
             retry limit is reached.
-        hold_time (float): the hold time, in seconds, for the actuator after the target position is reached.
-            Default is float('inf') or infinite. Can be also set to 0 to disable hold.
-            Is set to the same value for all channels.
-        axes: dict str (axis name) -> dict (axis parameters)
+        :param axes: axis name -> axis parameters
             axis parameters: {
-                range: [float, float], default is -1 -> 1
-                unit: (str) default will be set to 'm'. If "rad", the axis is
+                range: min, max. Default is -1 -> 1
+                unit: default will be set to 'm'. If "rad", the axis is
                   considered rotational, and the controller unit is nanodegrees
                   (instead of picometres for linear axes).
-                channel: (int) the corresponding axis number on the controller
-                speed: (float) optional, move speed of the axis, in m/s or rad/s.
+                channel: the corresponding axis number on the controller
+                speed: optional, move speed of the axis, in m/s or rad/s.
                   Default is the global speed parameter.
-                accel: (float) optional, move acceleration of the axis, in m/s² or rad/s².
+                accel: optional, move acceleration of the axis, in m/s² or rad/s².
                   Default is the global accel parameter.
             }
-        speed (float): move speed of every axis which doesn't have a "speed" defined,
+        :param speed: move speed of every axis which doesn't have a "speed" defined,
             in m/s for linear axes, and rad/s for rotational axes.
-        accel (float): move acceleration of every axis which doesn't have an "accel"
+        :param accel: move acceleration of every axis which doesn't have an "accel"
             defined, in m/s² for linear axes, and rad/s² for rotational axes.
-        pos_deactive_after_ref (bool): if True, will move to the deactive position
+        :param hold_time: the hold time, in seconds, for the actuator after the target position is reached.
+            Default is float('inf') or infinite. Can be also set to 0 to disable hold.
+            Is set to the same value for all channels.
+        :param pos_deactive_after_ref: if True, will move to the deactive position
             defined in metadata after referencing
-        param_file (str): Optional path to a parameter configuration file (.mcs2.tsv) for the controller.
+        :param param_file: Optional path to a parameter configuration file (.mcs2.tsv) for the controller.
             The file should be a tab-separated value (TSV) format with the following structure:
                 channel_index    property    value    type    # description
             Where:
@@ -2991,6 +3440,8 @@ class MCS2(model.Actuator):
             If provided, properties are applied to the controller after connection but before referencing. If a sensor
             power property is disabled (SA_CTL_SENSOR_POWER_MODE_DISABLED) via this file, the driver will automatically
             enable/disable sensor power during movements and calibration.
+        :raises ValueError: if no axis is defined, or the configuration is invalid.
+        :raises HwError: if the device cannot be found or an axis is not connected.
         """
         if not axes:
             raise ValueError("Needs at least 1 axis.")
@@ -3003,9 +3454,9 @@ class MCS2(model.Actuator):
         # Not to be mistaken with axes which is a simple public view
         self._axis_map = {}  # axis name -> axis number used by controller
         # channel -> conversion factor from user unit (m or rad) to controller unit (pm or ndeg)
-        self._unit_factor: Dict[int, float] = {}
-        axes_speed: Dict[int, float] = {}  # channel -> initial speed (m/s or rad/s)
-        axes_accel: Dict[int, float] = {}  # channel -> initial acceleration (m/s² or rad/s²)
+        self._unit_factor: dict[int, float] = {}
+        axes_speed: dict[int, float] = {}  # channel -> initial speed (m/s or rad/s)
+        axes_accel: dict[int, float] = {}  # channel -> initial acceleration (m/s² or rad/s²)
         axes_def = {}  # axis name -> Axis object
         self._locator = locator
 
@@ -3169,7 +3620,11 @@ class MCS2(model.Actuator):
         self._accel = {}
         self._updateAccel()
 
-    def terminate(self):
+    def terminate(self) -> None:
+        """
+        Stop the device and close the connection to the controller.
+        Safe to call multiple times.
+        """
         self._update_position_timer.cancel()
 
         # should be safe to close the device multiple times if terminate is called more than once.
@@ -3181,7 +3636,12 @@ class MCS2(model.Actuator):
 
         super(MCS2, self).terminate()
 
-    def updateMetadata(self, md):
+    def updateMetadata(self, md: dict[str, Any]) -> None:
+        """
+        Update the metadata, after checking the MD_FAV_POS_DEACTIVE is valid.
+        :param md: metadata key -> value
+        :raises ValueError: if MD_FAV_POS_DEACTIVE is not a coordinate dictionary of the axes
+        """
         if model.MD_FAV_POS_DEACTIVE in md:
             deactive_pos = md[model.MD_FAV_POS_DEACTIVE]
             if not (isinstance(deactive_pos, dict) and set(deactive_pos.keys()).intersection(set(self._axis_map.keys()))):
@@ -3189,10 +3649,11 @@ class MCS2(model.Actuator):
         super(MCS2, self).updateMetadata(md)
 
     # Methods below are for using and applying additional parameters through a param_file
-    def apply_config(self, prop_params):
+    def apply_config(self, prop_params: dict[tuple[int, int, str], int | str]) -> None:
         """
         Configure the device according to the given 'user configuration' from a specified param_file.
-        :param prop_params (dict (int, int, str) -> int/str): channel index, property code, type -> value
+        :param prop_params: (channel index, property code, type) -> value
+        :raises ValueError: if a property type is not handled
         """
 
         # run the appropriate method for every dict item depending on value type
@@ -3209,7 +3670,7 @@ class MCS2(model.Actuator):
         logging.debug("parameter file device configuration property changes applied.")
 
     @staticmethod
-    def parse_tsv_config(filestream):
+    def parse_tsv_config(filestream: Iterable[str]) -> dict[tuple[int, int, str], int | str]:
         """
         Parse a tab-separated value (.mcs2.tsv) file in the following format:
             (file header) channel_index     property    value   type   # description
@@ -3217,9 +3678,9 @@ class MCS2(model.Actuator):
             property is a hexadecimal code representing a specific property
             value is a hexadecimal code representing independent property ﬂags
             type is the type of the value used for this property (I32/I64/Str)
-        filestream (File): opened filestream
-        return:
-            prop_params_i32 (dict (int, int, str) -> int/str): channel index, property code, type -> value
+        :param filestream: opened filestream (iterated line by line)
+        :returns: (channel index, property code, type) -> value
+        :raises ValueError: if a line doesn't follow the expected format
         """
 
         # MCS2 property types dictionary:
@@ -3259,11 +3720,10 @@ class MCS2(model.Actuator):
         return prop_params
 
     @staticmethod
-    def scan():
+    def scan() -> set[tuple[str, dict[str, str]]]:
         """
         Util function to find all of the MCS2 controllers
-        returns: set of tuples (name, dict) with dict str -> str
-            the dict just has the locator string
+        :returns: set of (name, kwargs), where kwargs just has the "locator" argument
         """
         core = SA_CTLDLL()
         b_len = 1024
@@ -3279,78 +3739,89 @@ class MCS2(model.Actuator):
 
     # API Calls
 
-    def GetFullVersionString(self):
+    def GetFullVersionString(self) -> str:
+        """
+        :returns: the full version of the SA_CTL library
+        """
         ver = self.core.SA_CTL_GetFullVersionString()
         return ver.decode("latin1")
 
     # Functions to set the property values in the controller, categorized by data type
-    def SetProperty_f64(self, property_key, idx, value):
+    def SetProperty_f64(self, property_key: int, idx: int, value: float) -> None:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        value (double): value to set
+        Set a floating point (64-bit) property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :param value: value to set
         """
         self.core.SA_CTL_SetProperty_f64(self._id, c_int8(idx), c_uint32(property_key), c_double(value))
 
-    def SetProperty_i32(self, property_key, idx, value):
+    def SetProperty_i32(self, property_key: int, idx: int, value: int) -> None:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        value (int32): value to set
+        Set a 32-bit integer property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :param value: value to set (32-bit)
         """
         self.core.SA_CTL_SetProperty_i32(self._id, c_int8(idx), c_uint32(property_key), c_int32(value))
 
-    def SetProperty_i64(self, property_key, idx, value):
+    def SetProperty_i64(self, property_key: int, idx: int, value: int) -> None:
         """
-        property_key (int64): property key symbol
-        idx (int): channel
-        value (int64): value to set
+        Set a 64-bit integer property of the controller.
+        :param property_key: property key symbol
+        :param idx: channel
+        :param value: value to set (64-bit)
         """
         self.core.SA_CTL_SetProperty_i64(self._id, c_int8(idx), c_uint32(property_key), c_int64(value))
 
-    def SetProperty_s(self, property_key, idx, value):
+    def SetProperty_s(self, property_key: int, idx: int, value: str) -> None:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        value (str): value to set
+        Set a string property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :param value: value to set
         """
         self.core.SA_CTL_SetProperty_s(self._id, c_int8(idx), c_uint32(property_key), value)
 
-    def GetProperty_f64(self, property_key, idx):
+    def GetProperty_f64(self, property_key: int, idx: int) -> float:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        returns (float) the value
+        Get a floating point (64-bit) property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :returns: the value
         """
         ret_val = c_double()
         self.core.SA_CTL_GetProperty_f64(self._id, c_int8(idx), c_uint32(property_key), byref(ret_val), c_size_t(0))
         return ret_val.value
 
-    def GetProperty_i32(self, property_key, idx):
+    def GetProperty_i32(self, property_key: int, idx: int) -> int:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        returns (int) the value
+        Get a 32-bit integer property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :returns: the value
         """
         ret_val = c_int32()
         self.core.SA_CTL_GetProperty_i32(self._id, c_int8(idx), c_uint32(property_key), byref(ret_val), c_size_t(0))
         return ret_val.value
 
-    def GetProperty_i64(self, property_key, idx):
+    def GetProperty_i64(self, property_key: int, idx: int) -> int:
         """
-        property_key (int64): property key symbol
-        idx (int): channel
-        returns (int) the value
+        Get a 64-bit integer property of the controller.
+        :param property_key: property key symbol
+        :param idx: channel
+        :returns: the value
         """
         ret_val = c_int64()
         self.core.SA_CTL_GetProperty_i64(self._id, c_int8(idx), c_uint32(property_key), byref(ret_val), c_size_t(0))
         return ret_val.value
 
-    def GetProperty_s(self, property_key, idx):
+    def GetProperty_s(self, property_key: int, idx: int) -> str:
         """
-        property_key (int32): property key symbol
-        idx (int): channel
-        returns (str): the value
+        Get a string property of the controller.
+        :param property_key: property key symbol (32-bit)
+        :param idx: channel
+        :returns: the value
         """
         ret_val = create_string_buffer(SA_CTLDLL.SA_CTL_STRING_MAX_LENGTH)
         slen = c_size_t(len(ret_val))
@@ -3358,11 +3829,19 @@ class MCS2(model.Actuator):
                                        ret_val, byref(slen))
         return ret_val.value.decode("latin1")
 
-    def Reference(self, channel):
+    def Reference(self, channel: int) -> None:
+        """
+        Start referencing the given channel. Non-blocking.
+        :param channel: the channel to reference
+        """
         # Reference the controller. Note - this is asynchronous
         self.core.SA_CTL_Reference(self._id, c_int8(channel), c_int8(0))
 
-    def Calibrate(self, channel):
+    def Calibrate(self, channel: int) -> None:
+        """
+        Calibrate the given channel. Blocks until the calibration is over.
+        :param channel: the channel to calibrate
+        """
         # enable sensor power for the axes whose SA_CTL_PKEY_SENSOR_POWER_MODE
         # is set to disabled in the param_file before calibration
         self._enable_sensor_power(channel)
@@ -3375,47 +3854,52 @@ class MCS2(model.Actuator):
             # disable sensor power for the axes enabled by _enable_sensor_power
             self._disable_sensor_power(channel)
 
-    def Move(self, pos, channel, moveMode):
+    def Move(self, pos: float, channel: int, moveMode: int) -> None:
         """
         Move to position specified
-        pos (float): position to move to
-        moveMode (int32): one of the move modes of the controller
+        :param pos: position to move to, in m (linear axis) or rad (rotational axis)
+        :param channel: the channel of the axis
+        :param moveMode: one of the move modes of the controller (32-bit)
             SA_CTLDLL.SA_CTL_MOVE_MODE_CL_ABSOLUTE
             SA_CTLDLL.SA_CTL_MOVE_MODE_CL_RELATIVE
             etc...
-
-        Raises: SA_CTLError if a problem occurs
+        :raises SA_CTLError: if a problem occurs
         """
         # convert pos from m (or rad) to pm (or ndeg), the unit used by the controller
         pos_hw = self._to_hw_unit(channel, pos)
         self.SetProperty_i32(SA_CTLDLL.SA_CTL_PKEY_MOVE_MODE, channel, moveMode)
         self.core.SA_CTL_Move(self._id, c_int8(channel), c_int64(pos_hw), SA_CTL_TransmitHandle_t(0))
 
-    def Stop(self, channel):
+    def Stop(self, channel: int) -> None:
         """
         Stop command sent to the SA_CTL
+        :param channel: the channel to stop
         """
         logging.debug("Stopping channel %d..." % (channel,))
         self.core.SA_CTL_Stop(self._id, c_int8(channel), c_int8(0))
 
     # Basic functions
 
-    def _get_number_of_channels(self):
+    def _get_number_of_channels(self) -> int:
+        """
+        :returns: the number of channels of the controller
+        """
         return self.GetProperty_i32(SA_CTLDLL.SA_CTL_PKEY_NUMBER_OF_CHANNELS, 0)
 
-    def _get_channel_state(self, channel):
+    def _get_channel_state(self, channel: int) -> int:
         """
         Gets the channel state and logs any errors
-        channel (int): the channel
-        returns (int32): the state
+        :param channel: the channel
+        :returns: the state (32-bit bitfield)
         """
 
         return self.GetProperty_i32(SA_CTLDLL.SA_CTL_PKEY_CHANNEL_STATE, channel)
 
-    def _check_channel_error(self, channel):
+    def _check_channel_error(self, channel: int) -> None:
         """
-        channel (int)
-        raise a HwError if the channel reports an error
+        Check whether the channel reports a movement error.
+        :param channel: the channel
+        :raises HwError: if the channel reports an error
         """
         state = self._get_channel_state(channel)
         if state & SA_CTLDLL.SA_CTL_CH_STATE_BIT_MOVEMENT_FAILED:
@@ -3428,17 +3912,17 @@ class MCS2(model.Actuator):
             else:
                 raise model.HwError("Channel %d movement failed for unknown reason" % (channel,))
 
-    def _is_channel_referenced(self, channel):
+    def _is_channel_referenced(self, channel: int) -> bool:
         """
-        channel (int)
-        return (bool): True if the axis is referenced
+        :param channel: the channel
+        :returns: True if the axis is referenced
         """
         return bool(self._get_channel_state(channel) & SA_CTLDLL.SA_CTL_CH_STATE_BIT_IS_REFERENCED)
 
-    def _is_channel_moving(self, channel):
+    def _is_channel_moving(self, channel: int) -> bool:
         """
-        channel (int)
-        return (bool): True if the axis is moving
+        :param channel: the channel
+        :returns: True if the axis is moving
         """
         return bool(self._get_channel_state(channel) & SA_CTLDLL.SA_CTL_CH_STATE_BIT_ACTIVELY_MOVING)
 
@@ -3511,11 +3995,11 @@ class MCS2(model.Actuator):
         accel = self.GetProperty_i64(SA_CTLDLL.SA_CTL_PKEY_MOVE_ACCELERATION, channel)
         return self._from_hw_unit(channel, accel)
 
-    def _set_hold_time(self, channel, hold_time):
+    def _set_hold_time(self, channel: int, hold_time: float) -> None:
         """
         Set the hold time of the channel after the actuator reached the target position
-        channel (int): the channel
-        hold_time (float): The hold time, in seconds. Use float('inf") for infinte hold time
+        :param channel: the channel
+        :param hold_time: The hold time, in seconds. Use float('inf") for infinte hold time
             or 0 for no hold time
         """
         # hold time is specified in ms in the controller
@@ -3546,10 +4030,10 @@ class MCS2(model.Actuator):
             self.SetProperty_i32(SA_CTLDLL.SA_CTL_PKEY_SENSOR_POWER_MODE, channel,
                                  SA_CTLDLL.SA_CTL_SENSOR_POWER_MODE_DISABLED)
 
-    def stop(self, axes=None):
+    def stop(self, axes: Iterable[str] | None = None) -> None:
         """
         Stop the SA_CTL controller and update position
-        if axes = None, stop all axes
+        :param axes: names of the axes to stop. If None, stop all axes (and cancel all queued moves)
         """
 
         if axes is None:
@@ -3561,7 +4045,7 @@ class MCS2(model.Actuator):
 
         self._updatePosition()
 
-    def _updatePosition(self):
+    def _updatePosition(self) -> None:
         """
         update the position VA
         """
@@ -3580,7 +4064,7 @@ class MCS2(model.Actuator):
         logging.debug("Updated position to %s", p)
         self.position._set_value(p, force_write=True)
 
-    def _updateSpeed(self):
+    def _updateSpeed(self) -> None:
         """
         update the speeds
         """
@@ -3591,7 +4075,7 @@ class MCS2(model.Actuator):
         logging.debug("Updated speed to %s", s)
         self.speed._set_value(s, force_write=True)
 
-    def _updateAccel(self):
+    def _updateAccel(self) -> None:
         """
         update the accels
         """
@@ -3603,7 +4087,12 @@ class MCS2(model.Actuator):
         self._accel = a
 
     @isasync
-    def moveAbs(self, pos):
+    def moveAbs(self, pos: dict[str, float]) -> model.InstantaneousFuture | CancellableFuture:
+        """
+        Move to the given absolute position.
+        :param pos: axis name -> target position in m or rad
+        :returns: future representing the move
+        """
         if not pos:
             return model.InstantaneousFuture()
         self._checkMoveAbs(pos)
@@ -3614,7 +4103,12 @@ class MCS2(model.Actuator):
         return f
 
     @isasync
-    def moveRel(self, shift):
+    def moveRel(self, shift: dict[str, float]) -> model.InstantaneousFuture | CancellableFuture:
+        """
+        Move by the given relative distance.
+        :param shift: axis name -> relative shift in m or rad
+        :returns: future representing the move
+        """
         if not shift:
             return model.InstantaneousFuture()
         self._checkMoveRel(shift)
@@ -3623,15 +4117,14 @@ class MCS2(model.Actuator):
         f = self._executor.submitf(f, self._doMoveRel, f, shift)
         return f
 
-    def _doMoveRel(self, future, pos):
+    def _doMoveRel(self, future: CancellableFuture, pos: dict[str, float]) -> None:
         """
         Blocking and cancellable relative move
-        future (Future): the future it handles
-        _pos (dict str -> float): axis name -> relative target position
-        raise:
-            ValueError: if the target position is
-            TMCLError: if the controller reported an error
-            CancelledError: if cancelled before the end of the move
+        :param future: the future it handles
+        :param pos: axis name -> relative target position
+        :raises ValueError: if the target position is
+        :raises TMCLError: if the controller reported an error
+        :raises CancelledError: if cancelled before the end of the move
         """
         with future._moving_lock:
             try:
@@ -3662,14 +4155,13 @@ class MCS2(model.Actuator):
 
         logging.debug("Relative move successfully completed")
 
-    def _doMoveAbs(self, future, pos):
+    def _doMoveAbs(self, future: CancellableFuture, pos: dict[str, float]) -> None:
         """
         Blocking and cancellable absolute move
-        future (Future): the future it handles
-        _pos (dict str -> float): axis name -> absolute target position
-        raise:
-            TMCLError: if the controller reported an error
-            CancelledError: if cancelled before the end of the move
+        :param future: the future it handles
+        :param pos: axis name -> absolute target position
+        :raises TMCLError: if the controller reported an error
+        :raises CancelledError: if cancelled before the end of the move
         """
         with future._moving_lock:
             try:
@@ -3699,16 +4191,15 @@ class MCS2(model.Actuator):
 
         logging.debug("Absolute move successfully completed")
 
-    def _waitEndMove(self, future, axes, end):
+    def _waitEndMove(self, future: CancellableFuture, axes: set[int], end: float) -> None:
         """
         Wait until all the given axes are finished moving, or a request to
         stop has been received.
-        future (Future): the future it handles
-        axes (set of int): the axes IDs to check
-        end (float): expected end time
-        raise:
-            TimeoutError: if took too long to finish the move
-            CancelledError: if cancelled before the end of the move
+        :param future: the future it handles
+        :param axes: the axes IDs (channels) to check
+        :param end: expected end time
+        :raises TimeoutError: if took too long to finish the move
+        :raises CancelledError: if cancelled before the end of the move
         """
         moving_axes = set(axes)
 
@@ -3759,12 +4250,12 @@ class MCS2(model.Actuator):
         finally:
             self._updatePosition()  # update (all axes) with final position
 
-    def _cancelCurrentMove(self, future):
+    def _cancelCurrentMove(self, future: CancellableFuture) -> bool:
         """
         Cancels the current move (both absolute or relative). Non-blocking.
-        future (Future): the future to stop. Unused, only one future must be
+        :param future: the future to stop. Unused, only one future must be
          running at a time.
-        return (bool): True if it successfully cancelled (stopped) the move.
+        :returns: True if it successfully cancelled (stopped) the move.
         """
         # The difficulty is to synchronise correctly when:
         #  * the task is just starting (not finished requesting axes to move)
@@ -3777,9 +4268,9 @@ class MCS2(model.Actuator):
                 logging.debug("Cancelling failed")
             return future._was_stopped
 
-    def _createMoveFuture(self):
+    def _createMoveFuture(self) -> CancellableFuture:
         """
-        Return (CancellableFuture): a future that can be used to manage a move
+        :returns: a future that can be used to manage a move
         """
         f = CancellableFuture()
         f._moving_lock = threading.RLock()  # taken while moving
@@ -3789,7 +4280,12 @@ class MCS2(model.Actuator):
         return f
 
     @isasync
-    def reference(self, axes):
+    def reference(self, axes: set[str]) -> CancellableFuture:
+        """
+        Reference the given axes, using the standard referencing procedure of the controller.
+        :param axes: names of the axes to reference
+        :returns: future representing the referencing
+        """
         self._checkReference(axes)
 
         f = self._createMoveFuture()
@@ -3797,7 +4293,7 @@ class MCS2(model.Actuator):
         return f
 
     @isasync
-    def _reference_multi_phase(self, axes: Set[str]) -> model.CancellableFuture:
+    def _reference_multi_phase(self, axes: set[str]) -> model.CancellableFuture:
         """
         Asynchronous entry point to execute the multi-phase referencing sequence.
         Replaces the standard 'reference' method when the device is configured to use the multi-phase procedure.
@@ -3805,7 +4301,7 @@ class MCS2(model.Actuator):
         :param axes: either all the axes of the device, in which case the multi-phase referencing
         will be executed, or a single axis, in which case the standard referencing procedure will be
         used.
-        :return: A CancellableFuture object tracking the state of the referencing procedure running
+        :returns: A CancellableFuture object tracking the state of the referencing procedure running
         in background.
         """
         self._checkReference(axes)
@@ -3823,13 +4319,13 @@ class MCS2(model.Actuator):
             f = self._executor.submitf(f, self._do_reference_multi_phase, f, axes)
         return f
 
-    def _doReference(self, future, axes):
+    def _doReference(self, future: CancellableFuture, axes: set[str]) -> None:
         """
         Actually runs the referencing code
-        axes (set of str)
-        raise:
-            IOError: if referencing failed due to hardware
-            CancelledError if was cancelled
+        :param future: the future it handles
+        :param axes: names of the axes to reference
+        :raises IOError: if referencing failed due to hardware
+        :raises CancelledError: if was cancelled
         """
         # Reset reference so that if it fails, it states the axes are not
         # referenced (anymore)
@@ -3891,8 +4387,8 @@ class MCS2(model.Actuator):
                 # read-only so manually notify
                 self.referenced.notify(self.referenced.value)
 
-    def _reference_with_retry(self, future: model.CancellableFuture, axes_to_ref: list,
-                              post_ref_positions: Optional[dict] = None, reference_lbl: str = ""):
+    def _reference_with_retry(self, future: model.CancellableFuture, axes_to_ref: list[str],
+                              post_ref_positions: dict[str, float] | None = None, reference_lbl: str = "") -> None:
         """
         Executes a sequential, retry-based referencing routine for a subset of axes.
 
@@ -3906,7 +4402,7 @@ class MCS2(model.Actuator):
 
         :param future: The future object used to monitor cancellation requests.
         :param axes_to_ref: A list of axis string identifiers to reference, in preferred order.
-        :param post_ref_positions: Optional mapping of 'axis -> position'. If provided, an
+        :param post_ref_positions: Optional mapping of axis -> position. If provided, an
                                    axis will immediately move to this absolute position
                                    upon successful referencing to clear physical space.
         :param reference_lbl: A string label (e.g., "Phase 1") used for log message prefixing.
@@ -3969,7 +4465,7 @@ class MCS2(model.Actuator):
             logging.error("%s axes %s not referenced after retries", reference_lbl, unreferenced)
             raise model.HwError(f"Hardware referencing failed for axes: {unreferenced}")
 
-    def _do_reference_multi_phase(self, future: model.CancellableFuture, axes: Set[str]):
+    def _do_reference_multi_phase(self, future: model.CancellableFuture, axes: set[str]) -> None:
         """
         A multi-phase referencing sequence for complex geometries (e.g., L-slot mechanics)
         to prevent hardware collisions.
@@ -4053,12 +4549,16 @@ class MCS2(model.Actuator):
                 self._updatePosition()
                 self.referenced.notify(self.referenced.value)
 
+
 class FakeMCS2_DLL(object):
     """
     Fake MCS2 DLL for simulator
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Initialise the simulated properties and the state of the 3 channels.
+        """
         self.properties = {
             SA_CTLDLL.SA_CTL_PKEY_DEVICE_NAME: [0],
             SA_CTLDLL.SA_CTL_PKEY_NUMBER_OF_CHANNELS: [3],
@@ -4090,9 +4590,12 @@ class FakeMCS2_DLL(object):
         self._move_finish_time = [time.time()] * 3
         self._target = [0] * 3
 
-    def _get_current_pos(self, axis):
+    def _get_current_pos(self, axis: int) -> int:
         """
-        return (int): position
+        Compute the current (simulated) position of a channel, taking into account the on-going move.
+
+        :param axis: channel index
+        :returns: position in pm
         """
         now = time.time()
         startt = self._move_start_time[axis]
@@ -4105,7 +4608,14 @@ class FakeMCS2_DLL(object):
         pos = startp + (endp - startp) * (now - startt) / (endt - startt)
         return int(pos)
 
-    def _pos_in_range(self, ch, pos):
+    def _pos_in_range(self, ch: int, pos: int) -> bool:
+        """
+        Check whether a position is within the range of the channel.
+
+        :param ch: channel index
+        :param pos: position in pm
+        :returns: True if the position is within range
+        """
         return (self._range[ch][0] <= pos <= self._range[0][1])
 
     """
@@ -4113,42 +4623,115 @@ class FakeMCS2_DLL(object):
     These functions are provided by the real SA_MC DLL
     """
 
-    def SA_CTL_Open(self, id, locator, options):
+    def SA_CTL_Open(self, id: Any, locator: c_char_p, options: c_char_p) -> None:
+        """
+        Simulate opening the connection to the controller.
+
+        :param id: reference to the device handle (ignored)
+        :param locator: device locator (ignored)
+        :param options: connection options (ignored)
+        """
         logging.debug("sim MCS2: Starting MCS2 Sim")
 
-    def SA_CTL_Close(self, id):
+    def SA_CTL_Close(self, id: c_uint32) -> None:
+        """
+        Simulate closing the connection to the controller.
+
+        :param id: device handle (ignored)
+        """
         logging.debug("sim MCS2: Closing MCS2 Sim")
 
-    def SA_CTL_GetFullVersionString(self):
+    def SA_CTL_GetFullVersionString(self) -> bytes:
+        """
+        :returns: the (fake) version of the library
+        """
         return b"1.2.3.123"
 
-    def SA_CTL_SetProperty_f64(self, handle, ch, property_key, value):
+    def SA_CTL_SetProperty_f64(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, value: c_double) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param value: value to set
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         self.properties[property_key.value][ch.value] = value.value
 
-    def SA_CTL_SetProperty_i32(self, handle, ch, property_key, value):
+    def SA_CTL_SetProperty_i32(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, value: c_int32) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param value: value to set
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         self.properties[property_key.value][ch.value] = value.value
 
-    def SA_CTL_SetProperty_i64(self, handle, ch, property_key, value):
+    def SA_CTL_SetProperty_i64(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, value: c_int64) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param value: value to set
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         self.properties[property_key.value][ch.value] = value.value
 
-    def SA_CTL_SetProperty_s(self, handle, ch, property_key, value):
+    def SA_CTL_SetProperty_s(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, value: str) -> None:
+        """
+        Set the value of a string property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param value: value to set
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         self.properties[property_key.value][ch.value] = value.encode('ASCII')
 
-    def SA_CTL_GetProperty_f64(self, handle, ch, property_key, p_val, size):
+    def SA_CTL_GetProperty_f64(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, p_val: Any,
+                                size: c_size_t) -> None:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param p_val: reference (byref) to the variable which will receive the value
+        :param size: size of the array (ignored)
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         val = _deref(p_val, c_double)
         val.value = self.properties[property_key.value][ch.value]
 
-    def SA_CTL_GetProperty_i32(self, handle, ch, property_key, p_val, size):
+    def SA_CTL_GetProperty_i32(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, p_val: Any,
+                                size: c_size_t) -> None:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param p_val: reference (byref) to the variable which will receive the value
+        :param size: size of the array (ignored)
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
 
@@ -4162,7 +4745,18 @@ class FakeMCS2_DLL(object):
         val = _deref(p_val, c_int32)
         val.value = self.properties[property_key.value][ch.value]
 
-    def SA_CTL_GetProperty_i64(self, handle, ch, property_key, p_val, size):
+    def SA_CTL_GetProperty_i64(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, p_val: Any,
+                                size: c_size_t) -> None:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param p_val: reference (byref) to the variable which will receive the value
+        :param size: size of the array (ignored)
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         if property_key.value == SA_CTLDLL.SA_CTL_PKEY_POSITION:
@@ -4170,12 +4764,30 @@ class FakeMCS2_DLL(object):
         val = _deref(p_val, c_int64)
         val.value = self.properties[property_key.value][ch.value]
 
-    def SA_CTL_GetProperty_s(self, handle, ch, property_key, val, ioArraySize):
+    def SA_CTL_GetProperty_s(self, handle: c_uint32, ch: c_int8, property_key: c_uint32, val: Array,
+                             ioArraySize: Any) -> None:
+        """
+        Read the value of a string property.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param property_key: property key
+        :param val: string buffer which will receive the value
+        :param ioArraySize: reference to the size of the buffer (ignored)
+        :raises SA_CTLError: if the property key is unknown
+        """
         if not property_key.value in self.properties:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_INVALID_KEY, "error")
         val.value = self.properties[property_key.value][ch.value]
 
-    def SA_CTL_Reference(self, handle, ch, _):
+    def SA_CTL_Reference(self, handle: c_uint32, ch: c_int8, _: Any) -> None:
+        """
+        Simulate referencing a channel: it is immediately referenced, and moves to 0 in 5 s.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param _: transmit handle (ignored)
+        """
         logging.debug("sim MCS2: Referencing channel %d", ch.value)
         self.properties[SA_CTLDLL.SA_CTL_PKEY_CHANNEL_STATE][ch.value] |= SA_CTLDLL.SA_CTL_CH_STATE_BIT_IS_REFERENCED
 
@@ -4186,10 +4798,27 @@ class FakeMCS2_DLL(object):
         self._move_finish_time[ch.value] = time.time() + 5
         self._target[ch.value] = 0
 
-    def SA_CTL_Calibrate(self, handle, ch, _):
+    def SA_CTL_Calibrate(self, handle: c_uint32, ch: c_int8, _: Any) -> None:
+        """
+        Simulate calibrating a channel (does nothing).
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param _: transmit handle (ignored)
+        """
         logging.debug("sim MCS2: Calibrating channel %d", ch.value)
 
-    def SA_CTL_Move(self, handle, ch, pos_pm, _):
+    def SA_CTL_Move(self, handle: c_uint32, ch: c_int8, pos_pm: c_int64, _: Any) -> None:
+        """
+        Simulate a move of a channel, according to the current move mode (absolute or relative).
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param pos_pm: target position (absolute) or shift (relative) in pm
+        :param _: transmit handle (ignored)
+        :raises IOError: if the move mode is not supported
+        :raises SA_CTLError: if the target position is out of range
+        """
         if self._pos_in_range(ch.value, pos_pm.value):
             self._move_start_pos[ch.value] = self.properties[SA_CTLDLL.SA_CTL_PKEY_POSITION][ch.value]
             self._move_start_time[ch.value] = time.time()
@@ -4212,7 +4841,14 @@ class FakeMCS2_DLL(object):
         else:
             raise SA_CTLError(SA_CTLDLL.SA_CTL_ERROR_RANGE_LIMIT_REACHED, "error")
 
-    def SA_CTL_Stop(self, handle, ch, _):
+    def SA_CTL_Stop(self, handle: c_uint32, ch: c_int8, _: Any) -> None:
+        """
+        Simulate stopping the move of a channel.
+
+        :param handle: device handle (ignored)
+        :param ch: channel index
+        :param _: transmit handle (ignored)
+        """
         self._target[ch.value] = self._get_current_pos(ch.value)
         self._move_finish_time[ch.value] = 0
 
@@ -4466,7 +5102,12 @@ class SA_SIDLL(CDLL):
         SA_SI_ERROR_DATA_OBJECT_BUSY: "DATA_OBJECT_BUSY",
     }
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Load the SA_SI library.
+
+        :raises NotImplementedError: if running on Windows
+        """
         if os.name == "nt":
             raise NotImplementedError("Windows not yet supported")
             # WinDLL.__init__(self, "libSA_si.dll")  # TODO check it works
@@ -4480,7 +5121,14 @@ class SA_SIDLL(CDLL):
         self.SA_SI_EPK.restype = c_uint32
         self.SA_SI_EPK.errcheck = lambda r, f, a: r  # Always happy
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Any:
+        """
+        Get a function of the library, with the error checking callback set.
+
+        :param name: name of the function
+        :returns: the ctypes function
+        :raises AttributeError: if the function is not found in the library
+        """
         try:
             func = super(SA_SIDLL, self).__getitem__(name)
         except Exception:
@@ -4491,11 +5139,17 @@ class SA_SIDLL(CDLL):
         return func
 
     @staticmethod
-    def sp_errcheck(result, func, args):
+    def sp_errcheck(result: int, func: Any, args: tuple) -> int:
         """
         Analyse the return value of a call and raise an exception in case of
         error.
         Follows the ctypes.errcheck callback convention
+
+        :param result: the value returned by the function
+        :param func: the function which was called
+        :param args: the arguments passed to the function
+        :returns: the result, if no error
+        :raises SA_SIError: if the result indicates an error
         """
         if result != SA_SI_ERROR_NONE:
             raise SA_SIError(result, "Call to %s() failed with error 0x%x: %s" %
@@ -4505,7 +5159,15 @@ class SA_SIDLL(CDLL):
 
 
 class SA_SIError(IOError):
-    def __init__(self, errno, strerror, *args, **kwargs):
+    """
+    Error reported by the SA_SI library.
+    """
+
+    def __init__(self, errno: int, strerror: str, *args, **kwargs) -> None:
+        """
+        :param errno: error code
+        :param strerror: error message
+        """
         super(SA_SIError, self).__init__(errno, strerror, *args, **kwargs)
 
 
@@ -4539,21 +5201,20 @@ class Picoscale(model.HwComponent):
     The device does not contain any actuators. Its main functionality is to provide the position for each
     of its channels through a VA.
 
-    Attributes
-    ==========
-    .position (VA: str --> float): position in m for each channel
-    .referenced (VA: str --> bool): indicates which channels have been referenced
+    Attributes:
+    .position (VA: str -> float): channel name -> position in m for each channel
+    .referenced (VA: str -> bool): channel name -> whether the channel has been referenced
 
-    Functions
-    =========
+    Functions:
     .reference: performs adjustment routine required for precise position values
     """
 
-    def __init__(self, name, role, locator, channels, ref_on_init=False, precision_mode=0, *args, **kwargs):
+    def __init__(self, name: str, role: str, locator: str, channels: dict[str, int],
+                 ref_on_init: bool | str = False, precision_mode: int = 0, *args, **kwargs) -> None:
         """
-        name: (str)
-        role: (str)
-        locator: (str) Use "fake" for a simulator.
+        :param name: name of the component
+        :param role: role of the component
+        :param locator: Use "fake" for a simulator.
             For a real device, Picoscale controllers with USB interface can be addressed with the
             following locator syntax:
                 usb:ix:<id>
@@ -4564,19 +5225,21 @@ class Picoscale(model.HwComponent):
             The device can also be addressed by its serial number. Note: this has caused connection issue on some devices.
                 usb:sn:<serial_number>
                 network:sn:<serial_number>
-        channels: (str --> int) dictionary mapping channel names to channel numbers
-        ref_on_init: (True, False, "always", "if necessary", "never")
-            * "always": Run referencing procedure every time the driver is initialized, no matter the state it was in.
-            * True / "if necessary": If the channels are already in a valid state (i.e. the device was not turned off
+        :param channels: mapping channel name -> channel number
+        :param ref_on_init: True, False, "always", "if necessary", or "never".
+            - "always": Run referencing procedure every time the driver is initialized, no matter the state it was in.
+            - True / "if necessary": If the channels are already in a valid state (i.e. the device was not turned off
                 since the last referencing), don't reference again. Only reference if the channels are not valid (i.e.
                 the device was turned off after the last referencing). In any case, the device can be used after
                 the referencing procedure is complete. It is recommended to reference the system frequently though.
                 In case the system has not been power cycled in a long time, the referencing parameters might become
                 outdated and the reported position values might not be accurate.
-            * False / "never": Never reference. This means that the device might not be able to produce position data,
+            - False / "never": Never reference. This means that the device might not be able to produce position data,
                 if it was not previously referenced.
-        precision_mode: (0 <= int <= 5) strength of digital lowpass filter, a higher level corresponds to higher
-            precision, but lower velocity. Not available on all systems.
+        :param precision_mode: strength of digital lowpass filter, between 0 and 5. A higher level corresponds to
+            higher precision, but lower velocity. Not available on all systems.
+        :raises ModuleNotFoundError: if the SmarAct Python SDK is not installed
+        :raises ValueError: if the channels or another parameter are invalid
         """
         model.HwComponent.__init__(self, name, role, *args, **kwargs)
 
@@ -4684,9 +5347,11 @@ class Picoscale(model.HwComponent):
             self._polling_thread = util.RepeatingTimer(1, self._updatePosition, "Position polling")
             self._polling_thread.start()
 
-    def _on_referenced(self, future):
+    def _on_referenced(self, future: CancellableFuture) -> None:
         """
         Callback function for referencing/validation future in __init__.
+
+        :param future: the referencing future, which is done
         """
         try:
             future.result()
@@ -4695,7 +5360,7 @@ class Picoscale(model.HwComponent):
             self.state._set_value(e, force_write=True)
             logging.exception(e)
 
-    def _updatePosition(self):
+    def _updatePosition(self) -> None:
         """
         Updates the position VA.
         """
@@ -4703,13 +5368,14 @@ class Picoscale(model.HwComponent):
         self.position._set_value(pos, force_write=True)
         logging.debug("Updated position to %s.", pos)
 
-    def _doReference(self, future):
+    def _doReference(self, future: CancellableFuture) -> None:
         """
         Actually runs the referencing code.
-        future (Future): the future it handles
-        raise:
-            IOError: if referencing failed due to hardware
-            CancelledError if was cancelled
+
+        :param future: the future it handles
+        :raises IOError: if referencing failed due to hardware
+        :raises CancelledError: if was cancelled
+        :raises ValueError: if the system did not become stable after referencing
         """
         try:
             # TODO: can we leave the position polling thread on? It does not seem
@@ -4799,13 +5465,12 @@ class Picoscale(model.HwComponent):
                 self._wait_for_progress_event(ps.AdjustmentState.DISABLED, timeout=600)  # state will be DISABLED when done
             self.si.SetProperty_i32(self.id, si.Property.EVENT_NOTIFICATION_ENABLED << 16 | ps.EventType.AF_ADJUSTMENT_PROGRESS, si.DISABLED)
 
-    def _getReadableError(self, error):
+    def _getReadableError(self, error: Any) -> str:
         """
         Get readable error for logging purposes.
 
-        :param error: (si.Error or ps.Error) The error/exception raised.
-        :return: (str) The readable SI error.
-
+        :param error: The error/exception raised (si.Error or ps.Error).
+        :returns: The readable SI error.
         """
         try:
             err_name = f"si.ErrorCode.{si.ErrorCode(error.code).name} 0x{error.code:04X}"
@@ -4816,13 +5481,12 @@ class Picoscale(model.HwComponent):
                 err_name = f"0x{error.code:04X}"
         return f"SI function {error.func} raised error: {err_name}"
 
-    def _getReadableEvent(self, event):
+    def _getReadableEvent(self, event: Any) -> str:
         """
         Get readable event name for logging purposes.
 
-        :param error: (si.EventType or ps.EventType) The event.
-        :return: (str) The readable event name.
-
+        :param event: The event (with a .type attribute, of si.EventType or ps.EventType).
+        :returns: The readable event name.
         """
         try:
             ev_name = f"si.EventType.{si.EventType(event.type).name} 0x{event.type:04X}"
@@ -4833,10 +5497,12 @@ class Picoscale(model.HwComponent):
                 ev_name = f"0x{event.type:04X}"
         return ev_name
 
-    def _cancelReference(self, future):
+    def _cancelReference(self, future: CancellableFuture) -> bool:
         """
         Cancels the referencing procedure.
-        future (Future): the future to stop
+
+        :param future: the future to stop
+        :returns: True, as the cancellation is always accepted
         """
         logging.debug("Cancelling referencing...")
         future._must_stop.set()  # tell the thread taking care of the referencing it's over
@@ -4847,9 +5513,11 @@ class Picoscale(model.HwComponent):
 
         return True
 
-    def _createReferenceFuture(self):
+    def _createReferenceFuture(self) -> CancellableFuture:
         """
-        returns: (CancellableFuture)
+        Create a future for the referencing procedure, which can be cancelled.
+
+        :returns: the future
         """
         f = CancellableFuture()
         f._must_stop = threading.Event()  # cancel of the current future requested
@@ -4858,19 +5526,23 @@ class Picoscale(model.HwComponent):
         return f
 
     @isasync
-    def reference(self, _=None):
+    def reference(self, _: set[str] | None = None) -> CancellableFuture:
         """
         This is not a "normal" referencing procedure since the hardware doesn't have any actuators. Instead,
         it performs an internal adjustment routine which is required to get accurate position values.
+
+        :param _: the axes to reference (ignored, all channels are always referenced)
+        :returns: future representing the referencing procedure
         """
         f = self._createReferenceFuture()
         self._executor.submitf(f, self._doReference, f)
         return f
 
-    def _getPosition(self):
+    def _getPosition(self) -> dict[str, float]:
         """
         Getter for .position VA. Requests position from device.
-        returns: dict (str --> float)
+
+        :returns: channel name -> position in m. Empty if the device is not referenced.
         """
         # Polling thread is running all the time except during referencing
         if self._polling_thread is None:
@@ -4881,7 +5553,10 @@ class Picoscale(model.HwComponent):
             pos[name] = self.si.GetValue_f64(self.id, num, 0)
         return pos
 
-    def terminate(self):
+    def terminate(self) -> None:
+        """
+        Stop the position polling and referencing, and close the connection to the device.
+        """
         # should be safe to close the device multiple times if terminate is called more than once.
         if self._polling_thread:
             self._polling_thread.cancel()
@@ -4892,21 +5567,23 @@ class Picoscale(model.HwComponent):
         super(Picoscale, self).terminate()
 
     @roattribute
-    def axes(self):
-        """ dict str->Axis: name of each axis available -> their definition."""
+    def axes(self) -> dict[str, model.Axis]:
+        """
+        :returns: name of each axis available -> their definition.
+        """
         return self._axes
 
-    def _wait_for_progress_event(self, end_state, timeout=math.inf):
+    def _wait_for_progress_event(self, end_state: int, timeout: float = math.inf) -> None:
         """
         Blocks until progress event is triggered or timeout.
         It is assumed that only one event type is enabled. The function will wait until the
         .devEventParameter contains the end_state. This can mean different things depending on the event.
-        end_state (int): state of event variable to wait for
-        timeout (float): maximum time to wait in s. If inf, it will wait forever.
-        raises
-            TimeoutError: timeout exceeded
-            CancelledError: function was cancelled by SA_SI_Cancel
-            SA_SI_Error: other problem reported by device
+
+        :param end_state: state of event variable to wait for
+        :param timeout: maximum time to wait in s. If inf, it will wait forever.
+        :raises TimeoutError: timeout exceeded
+        :raises CancelledError: function was cancelled by SA_SI_Cancel
+        :raises si.Error: other problem reported by device
         """
         if timeout == math.inf:
             tend = None
@@ -4948,7 +5625,14 @@ class Picoscale(model.HwComponent):
 
 
 class SIEvent(object):
-    def __init__(self):
+    """
+    Simulated event, as returned by si.WaitForEvent().
+    """
+
+    def __init__(self) -> None:
+        """
+        Initialise all the fields to None.
+        """
         self.type = None
         self.error = None
         self.bufferId = None
@@ -4961,7 +5645,10 @@ class FakePicoscale(object):
     Simulated Picoscale.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Initialise the simulated properties and positions.
+        """
         self.properties = {
             si.Property.DEVICE_NAME.value: b"Simulated Picoscale",
             si.Property.DEVICE_SERIAL_NUMBER.value: b"1234",
@@ -4997,15 +5684,33 @@ class FakePicoscale(object):
 
         self.executor = CancellableThreadPoolExecutor(1)  # one task at a time
 
-    def Open(self, locator, config=""):
+    def Open(self, locator: str, config: str = "") -> int:
+        """
+        Simulate opening the connection to the device.
+
+        :param locator: device locator (ignored)
+        :param config: configuration (ignored)
+        :returns: device handle
+        """
         logging.debug("Starting Picoscale Simulator.")
         return 0
 
-    def Close(self, id):
+    def Close(self, id: int) -> int:
+        """
+        Simulate closing the connection to the device.
+
+        :param id: device handle (ignored)
+        :returns: 0
+        """
         logging.debug("Closing Picoscale Simulator.")
         return 0
 
-    def Cancel(self, id):
+    def Cancel(self, id: int) -> None:
+        """
+        Cancel the on-going adjustment procedure and waiting for events, if any.
+
+        :param id: device handle (ignored)
+        """
         logging.debug("Cancelling.")
         if self.waiting:
             self.cancel_referencing = True
@@ -5014,13 +5719,32 @@ class FakePicoscale(object):
             self.executor.cancel()
             logging.debug("Cancelled.")
 
-    def EPK(self, key, idx0=0, idx1=0):
+    def EPK(self, key: int, idx0: int = 0, idx1: int = 0) -> int:
+        """
+        Encode a property key with its indices.
+
+        :param key: property key
+        :param idx0: first index (eg, channel)
+        :param idx1: second index
+        :returns: the extended property key
+        """
         return key << 16 | idx0 << 8 | idx1
 
-    def GetFullVersionString(self):
+    def GetFullVersionString(self) -> bytes:
+        """
+        :returns: the (fake) version of the library
+        """
         return b"1.2.3.123"
 
-    def WaitForEvent(self, handle, timeout):
+    def WaitForEvent(self, handle: int, timeout: int) -> SIEvent:
+        """
+        Simulate waiting for the active event.
+
+        :param handle: device handle (ignored)
+        :param timeout: maximum time to wait in ms (ignored)
+        :returns: the event, containing the value of the active property
+        :raises si.Error: if the waiting was cancelled
+        """
         ev = SIEvent()
         time.sleep(0.01)  # make sure we don't use the CPU at full throttle during simulated calibration
         ev.type = self.active_event
@@ -5029,13 +5753,29 @@ class FakePicoscale(object):
             raise si.Error(self.WaitForEvent, si.ErrorCode.CANCELED, "CANCELLED")
         return ev
 
-    def SetProperty_f64(self, handle, property_key, value):
+    def SetProperty_f64(self, handle: int, property_key: int, value: Any) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param value: value to set, either a number or an object with a .value attribute (eg, enum)
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.SetProperty_f64, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         self.properties[shifted_key] = value.value if hasattr(value, "value") else value
 
-    def SetProperty_i32(self, handle, property_key, value):
+    def SetProperty_i32(self, handle: int, property_key: int, value: Any) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param value: value to set, either a number or an object with a .value attribute (eg, enum)
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.SetProperty_i32, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
@@ -5059,41 +5799,98 @@ class FakePicoscale(object):
             self.cancel_referencing = False
             self.executor.submit(self._adjustment_thread, value.value)
 
-    def SetProperty_i64(self, handle, property_key, value):
+    def SetProperty_i64(self, handle: int, property_key: int, value: Any) -> None:
+        """
+        Set the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param value: value to set, either a number or an object with a .value attribute (eg, enum)
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.SetProperty_i64, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         self.properties[shifted_key] = value.value if hasattr(value, "value") else value
 
-    def GetProperty_f64(self, handle, property_key, size=64):
+    def GetProperty_f64(self, handle: int, property_key: int, size: int = 64) -> float:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param size: size of the value (ignored)
+        :returns: the value of the property
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.GetProperty_f64, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         return self.properties[shifted_key]
 
-    def GetProperty_i32(self, handle, property_key, size=64):
+    def GetProperty_i32(self, handle: int, property_key: int, size: int = 64) -> int:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param size: size of the value (ignored)
+        :returns: the value of the property
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.GetProperty_i32, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         return self.properties[shifted_key]
 
-    def GetProperty_i64(self, handle, property_key, size=64):
+    def GetProperty_i64(self, handle: int, property_key: int, size: int = 64) -> int:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param size: size of the value (ignored)
+        :returns: the value of the property
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.GetProperty_i64, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         return self.properties[shifted_key]
 
-    def GetProperty_s(self, handle, property_key, size=64):
+    def GetProperty_s(self, handle: int, property_key: int, size: int = 64) -> bytes:
+        """
+        Read the value of a property.
+
+        :param handle: device handle (ignored)
+        :param property_key: extended property key (as returned by EPK())
+        :param size: size of the value (ignored)
+        :returns: the value of the property
+        :raises si.Error: if the property is unknown
+        """
         shifted_key = property_key >> 16
         if shifted_key not in self.properties:
             raise si.Error(self.GetProperty_s, si.ErrorCode.INVALID_PARAMETER, "INVALID_PARAMETER")
         return self.properties[shifted_key]
 
-    def GetValue_f64(self, handle, channel, data_source_idx):
+    def GetValue_f64(self, handle: int, channel: int, data_source_idx: int) -> float:
+        """
+        Read the (simulated) position of a channel.
+
+        :param handle: device handle (ignored)
+        :param channel: channel index
+        :param data_source_idx: data source index (ignored)
+        :returns: position in m
+        """
         # Different positions for different channels
         return self.positions[channel]
 
-    def _adjustment_thread(self, level):
+    def _adjustment_thread(self, level: int) -> None:
+        """
+        Simulate the adjustment procedure, which takes a few seconds, unless cancelled.
+
+        :param level: adjustment state requested
+        """
         # Different behaviour depending on adjustment level
         if level == ps.AdjustmentState.AUTO_ADJUST.value:
             # after autoadjust, state is set to 0

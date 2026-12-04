@@ -3698,20 +3698,23 @@ class MCS2(model.Actuator):
         return prop_params
 
     @staticmethod
-    def scan() -> set[tuple[str, dict[str, str]]]:
+    def scan(_fake: bool = False) -> list[tuple[str, dict[str, str]]]:
         """
         Util function to find all of the MCS2 controllers
-        :returns: set of (name, kwargs), where kwargs just has the "locator" argument
-        """
-        core = SA_CTLDLL()
-        b_len = 1024
-        buf = create_string_buffer(b_len)
-        core.SA_CTL_FindDevices(c_char_p(""), buf, byref(c_size_t(b_len)))
-        locators = buf.value.encode('ascii')
 
-        devices = set()
-        for counter, loc in enumerate(locators):
-            devices.add(("MCS2 %d" % (counter,), {"locator": loc}))
+        :param _fake: if True, use the simulated library instead of the real one (for testing)
+        :returns: list of (name, kwargs), where kwargs just has the "locator" argument
+        """
+        core: SA_CTLDLL | FakeMCS2_DLL = FakeMCS2_DLL() if _fake else SA_CTLDLL()
+        b_len = 4096
+        buf = create_string_buffer(b_len)
+        core.SA_CTL_FindDevices(c_char_p(b""), buf, byref(c_size_t(b_len)))
+        # The locators are separated by new lines
+        locators = buf.value.decode("latin1").split("\n")
+
+        devices = []
+        for counter, loc in enumerate(l for l in locators if l):
+            devices.append(("MCS2 %d" % (counter,), {"locator": loc}))
 
         return devices
 
@@ -4599,6 +4602,18 @@ class FakeMCS2_DLL(object):
     DLL functions (fake)
     These functions are provided by the real SA_MC DLL
     """
+
+    def SA_CTL_FindDevices(self, options: c_char_p, buf: Array, p_size: Any) -> None:
+        """
+        Simulate listing the connected controllers: two fake USB devices.
+
+        :param options: search options (ignored)
+        :param buf: string buffer receiving the locators, separated by new lines
+        :param p_size: reference to the buffer size, updated to the length of the locator list
+        """
+        locators = b"usb:sn:MCS2-00001234\nusb:sn:MCS2-00005678"
+        buf.value = locators
+        _deref(p_size, c_size_t).value = len(locators)
 
     def SA_CTL_Open(self, id: Any, locator: c_char_p, options: c_char_p) -> None:
         """

@@ -672,6 +672,12 @@ class TestMCS2NoDev(unittest.TestCase):
     Tests cases for the SmarAct MCS2 controller without an actual device
     """
 
+    def test_scan(self):
+        """scan() returns one entry per locator reported by the library"""
+        devices = smaract.MCS2.scan(_fake=True)
+        self.assertEqual(devices, [("MCS2 0", {"locator": "usb:sn:MCS2-00001234"}),
+                                   ("MCS2 1", {"locator": "usb:sn:MCS2-00005678"})])
+
     def test_param_file_nofile(self):
         # check if forcing a ValueError is the result of a file that does not exist
         with self.assertRaises(ValueError):

@@ -1112,9 +1112,13 @@ class Scanner(model.Emitter):
 
         # The requested value can deviate from the actual value, for instance when requesting above the maximum.
         # The value will be automatically clipped to the range of the hardware.
-        self._device_handler.ScStopScan()
-        with self.parent._acq_progress_lock:
-            # FOV to mm to comply with Tescan API
+        if self._has_detector:
+            self._device_handler.ScStopScan()
+            with self.parent._acq_progress_lock:
+                # FOV to mm to comply with Tescan API
+                self._device_handler.SetViewField(value * 1e3)
+                cur_fov = self._device_handler.GetViewField() * 1e-3
+        else:
             self._device_handler.SetViewField(value * 1e3)
             cur_fov = self._device_handler.GetViewField() * 1e-3
         return cur_fov

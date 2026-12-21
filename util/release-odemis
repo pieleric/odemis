@@ -12,7 +12,10 @@
 #  2. updated setup.py with the correct version number (eg, 2.6.1)
 #  3. updated the changelog with dch -i (version should be like "2.6.1-1")
 #  4. all is commited
-# Call with "release-odemis".
+# Call with "release-odemis [--channel CHANNEL]".
+# CHANNEL is the name of the PPA to upload to (in delmic-soft). Default is "odemis".
+# Typically, the first version of a branch (vM.N.0) is released on the "beta"
+# channel, with "--channel odemis-proposed".
 #
 # Note: for a new major release (eg v2.7), it does NOT create a new branch
 # Create it (after updating the changelog) with:
@@ -22,7 +25,41 @@
 #  1. Tag the git repo with the changelog as description
 #  2. Push to the upstream remote
 #  3. Switch to ../pkg-native/odemis/ and update the repo
-#  4. Build for bionic (18.04), focal (20.04) and jammy (22.04).
+#  4. Build for focal (20.04), jammy (22.04) and noble (24.04).
+
+CHANNEL="odemis"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --channel)
+            if [[ -z "$2" ]]; then
+                echo "Missing value for --channel"
+                exit 1
+            fi
+            CHANNEL="$2"
+            shift 2
+            ;;
+        --channel=*)
+            CHANNEL="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $0 [--channel CHANNEL]"
+            echo "  --channel CHANNEL  PPA (in delmic-soft) to upload to (default: odemis)"
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1"
+            echo "Usage: $0 [--channel CHANNEL]"
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$CHANNEL" ]]; then
+    echo "Channel name cannot be empty"
+    exit 1
+fi
+PPA_NAME=ssh-ppa:delmic-soft/$CHANNEL
 
 if [ ! -d ~/development/pkg-native/odemis ]; then
      echo "Need directory ~/development/pkg-native/odemis with a clone of the odemis repository. Creating one now..."
@@ -79,16 +116,6 @@ fi
 if ! grep -q "VERSION = \"$RELVER\"$" setup.py; then
     echo "setup.py should contain the version $RELVER"
     exit 1
-fi
-
-# Typically, the first version of a branch (VM.N.0) is released on the "beta"
-# channel (-proposed PPA)
-if [[ "$RELVER" =~ [2-9]\.[0-9]+\.0$ ]] ; then
-    PPA_NAME=ssh-ppa:delmic-soft/odemis-proposed
-    IS_PATCH_RELEASE="false"
-else
-    PPA_NAME=ssh-ppa:delmic-soft/odemis
-    IS_PATCH_RELEASE="true"
 fi
 
 # Use the change log to annotate the tag
